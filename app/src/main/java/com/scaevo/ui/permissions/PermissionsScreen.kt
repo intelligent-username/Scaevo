@@ -1,243 +1,85 @@
 package com.scaevo.ui.permissions
 
-import android.app.AppOpsManager
-import android.content.ComponentName
-import android.content.Context
+import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
-import android.os.PowerManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.scaevo.ui.utils.isAccessibilityServiceEnabled
-import com.scaevo.widget.UsageWidget
-import androidx.glance.appwidget.updateAll
-import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.scaevo.data.usage.UsageStatsHelper
+import com.scaevo.ui.utils.isAccessibilityServiceEnabled
 
 @Composable
-fun PermissionsScreen(
-    onAllGranted: () -> Unit,
-    usageStatsHelper: UsageStatsHelper
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    var hasUsage by remember { mutableStateOf(false) }
-    var hasAccessibility by remember { mutableStateOf(false) }
-    var hasBatteryExemption by remember { mutableStateOf(false) }
-
-    fun recheck() {
-        hasUsage = usageStatsHelper.hasUsagePermission()
-        hasAccessibility = isAccessibilityServiceEnabled(context)
-        hasBatteryExemption = isBatteryOptimizationIgnored(context)
+fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelper) {
+    val context = LocalContext.current
+    var usage by remember { mutableStateOf(false) }
+    var service by remember { mutableStateOf(false) }
+    var battery by remember { mutableStateOf(false) }
+    var alerts by remember { mutableStateOf(false) }
+    var requested by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { alerts = it }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        usage = usageStatsHelper.hasUsagePermission()
+        service = isAccessibilityServiceEnabled(context)
+        battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+        alerts = context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
     }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) recheck()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    fun open(intent: Intent) {
+        error = runCatching { context.startActivity(intent) }.isFailure
     }
-
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(hasUsage, hasAccessibility) {
-        if (hasUsage && hasAccessibility) {
-            scope.launch { UsageWidget().updateAll(context) }
-            onAllGranted()
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Set up Scaevo", style = MaterialTheme.typography.displaySmall)
+        Text("Enable usage and accessibility access to continue. Scaevo processes activity on this phone.")
+        Access("Usage access", "Choose Scaevo and allow usage access to measure time in each app.", usage) {
+            open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
-    }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp),
-        contentPadding = PaddingValues(top = 48.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        item {
-            Text(
-                text = "Welcome to Scaevo",
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.primary
-        )
-            Text(
-                text = "To track and block apps reliably, Scaevo needs a few permissions.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 32.dp)
-            )
+        Access("Accessibility", "Under Installed apps, turn on Scaevo. It detects blocked apps and sends you home. If Android restricts this setting, open Scaevo’s App info → More → Allow restricted settings.", service) {
+            open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-
-        item {
-            PermissionCard(
-            title = "Usage Access",
-            description = "Allows reading per-app screen time from the OS. Navigate to your app in the list and enable it.",
-            granted = hasUsage,
-            required = true,
-            onGrant = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-        )
-
+        Text("Optional", style = MaterialTheme.typography.titleLarge)
+        Access("Budget warnings", "Get alerts at 60, 15, 5 and 1 minute left.", alerts) {
+            if (Build.VERSION.SDK_INT >= 33 && !requested) {
+                requested = true
+                permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }
-
-        item {
-            PermissionCard(
-            title = "Accessibility Service",
-            description = "Required to detect when blocked apps open and redirect to home screen.",
-            granted = hasAccessibility,
-            required = true,
-            onGrant = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        )
-
+        Access("Background access", "Reduce battery restrictions that can interrupt blocking.", battery) {
+            open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
         }
-
-        item {
-            PermissionCard(
-            title = "Battery Optimization Exemption",
-            description = "Prevents the OS from killing the blocking service. Recommended.",
-            granted = hasBatteryExemption,
-            required = false,
-            onGrant = {
-                context.startActivity(
-                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                    }
-                )
-            }
-        )
-
+        if (Build.MANUFACTURER.equals("samsung", true)) {
+            Text("On Samsung, go to Battery → Background usage limits → Never sleeping apps and add Scaevo.")
         }
-
-        // Samsung-specific prompt (Phase 2)
-        if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
-            item {
-                PermissionCard(
-                title = "Samsung: Never Sleeping Apps",
-                description = "Settings → Battery → Background usage limits → Never sleeping apps → add Scaevo. Required for blocking to remain active after the screen locks.",
-                granted = false, // No reliable detection method exists
-                required = false,
-                onGrant = {
-                    try {
-                        context.startActivity(
-                            Intent("com.samsung.android.lool.ACTION_DEVICE_CARE_MAIN")
-                        )
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                    }
-                }
-            )
-        }
-    }
-
-        item {
-            Spacer(modifier = Modifier.height(32.dp))
-            if (hasUsage && hasAccessibility) {
-                Button(
-                    onClick = onAllGranted,
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("Continue", style = MaterialTheme.typography.titleMedium)
-                }
-            } else {
-                Button(
-                    onClick = { /* Do nothing */ },
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    enabled = false
-                ) {
-                    Text("Grant required to continue", style = MaterialTheme.typography.titleMedium)
-                }
-            }
+        if (error) Text("Open Android Settings manually on this device.", color = MaterialTheme.colorScheme.error)
+        Button(onClick = onAllGranted, enabled = usage && service, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            Text("Continue")
         }
     }
 }
 
 @Composable
-private fun PermissionCard(
-    title: String,
-    description: String,
-    granted: Boolean,
-    required: Boolean,
-    onGrant: () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (granted)
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-            else
-                MaterialTheme.colorScheme.surfaceVariant
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (required && !granted) {
-                        Spacer(Modifier.width(8.dp))
-                        Badge(
-                            containerColor = MaterialTheme.colorScheme.error
-                        ) {
-                            Text("Required", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (granted) {
-                Icon(
-                    Icons.Filled.CheckCircle,
-                    contentDescription = "Granted",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-            } else {
-                Button(
-                    onClick = onGrant,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Grant")
-                }
-            }
+private fun Access(title: String, help: String, granted: Boolean, open: () -> Unit) {
+    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider()
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        if (granted) Text("Enabled", color = MaterialTheme.colorScheme.primary)
+        else {
+            Text(help, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = open) { Text("Enable ${title.lowercase()}") }
         }
     }
-}
-
-
-fun isBatteryOptimizationIgnored(context: Context): Boolean {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    return pm.isIgnoringBatteryOptimizations(context.packageName)
 }

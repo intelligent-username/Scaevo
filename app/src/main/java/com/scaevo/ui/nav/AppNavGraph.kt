@@ -1,95 +1,67 @@
 package com.scaevo.ui.nav
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.scaevo.ui.blocklist.BlocklistScreen
 import com.scaevo.ui.dashboard.DashboardScreen
-import com.scaevo.ui.dashboard.DashboardViewModel
 import com.scaevo.ui.permissions.PermissionsScreen
 import com.scaevo.ui.permissions.PermissionsViewModel
+import com.scaevo.ui.report.Period
+import com.scaevo.ui.report.ReportRange
 import com.scaevo.ui.report.ReportScreen
-import com.scaevo.ui.appdetail.AppDetailScreen
 import com.scaevo.ui.settings.SettingsScreen
-import com.scaevo.ui.daysummary.DaySummaryScreen
-import androidx.navigation.NavType
-import androidx.navigation.navArgument
+import com.scaevo.ui.utils.isAccessibilityServiceEnabled
+import java.time.LocalDate
 
 @Composable
-fun AppNavGraph() {
-    val navController = rememberNavController()
+fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     val helper = hiltViewModel<PermissionsViewModel>().helper
-    val context = androidx.compose.ui.platform.LocalContext.current
-    
-    val startDest = remember {
-        if (helper.hasUsagePermission() && com.scaevo.ui.utils.isAccessibilityServiceEnabled(context)) {
-            "dashboard"
-        } else {
-            "permissions"
-        }
+    val context = LocalContext.current
+    fun ready() = helper.hasUsagePermission() && isAccessibilityServiceEnabled(context)
+    var granted by remember { mutableStateOf(ready()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (!ready()) granted = false
     }
-
-    NavHost(navController = navController, startDestination = startDest) {
-        composable("permissions") {
-            PermissionsScreen(
-                onAllGranted = {
-                    navController.navigate("dashboard") {
-                        popUpTo("permissions") { inclusive = true }
-                    }
-                },
-                usageStatsHelper = helper
-            )
-        }
+    if (!granted) {
+        PermissionsScreen(onAllGranted = { granted = ready() }, usageStatsHelper = helper)
+        return
+    }
+    val nav = rememberNavController()
+    fun report(range: ReportRange, pkg: String? = null) {
+        nav.navigate("report/${range.period}/${range.start.toEpochDay()}/${range.end.toEpochDay()}/${pkg ?: "-"}")
+    }
+    NavHost(navController = nav, startDestination = "dashboard") {
         composable("dashboard") {
-            val vm: DashboardViewModel = hiltViewModel()
-            DashboardScreen(
-                viewModel = vm,
-                onNavigateToReport = { navController.navigate("report") },
-                onNavigateToBlocklist = { navController.navigate("blocklist") },
-                onNavigateToAppDetail = { pkg -> navController.navigate("app_detail/$pkg") },
-                onNavigateToSettings = { navController.navigate("settings") }
-            )
+            DashboardScreen(viewModel = hiltViewModel(),
+                onNavigateToReport = { report(ReportRange.calendar(Period.Week, LocalDate.now())) },
+                onNavigateToBlocklist = { nav.navigate("budgets") },
+                onNavigateToAppDetail = { report(ReportRange.calendar(Period.Day, LocalDate.now()), it) },
+                onNavigateToSettings = { nav.navigate("settings") })
         }
-        composable("report") {
-            ReportScreen(
-                viewModel = hiltViewModel(),
-                onNavigateToAppDetail = { pkg -> navController.navigate("app_detail/$pkg") },
-                onNavigateToDaySummary = { day -> navController.navigate("day_summary/$day") },
-                onNavigateToSettings = { navController.navigate("settings") },
-            )
+        composable("report/{period}/{start}/{end}/{pkg}") { entry ->
+            val args = checkNotNull(entry.arguments)
+            fun arg(key: String) = checkNotNull(args.getString(key))
+            val range = ReportRange(Period.valueOf(arg("period")), LocalDate.ofEpochDay(arg("start").toLong()),
+                LocalDate.ofEpochDay(arg("end").toLong()))
+            ReportScreen(hiltViewModel(), range, arg("pkg").takeUnless { it == "-" }, { nav.popBackStack() }, ::report)
         }
-        composable(
-            "day_summary/{epochDay}",
-            arguments = listOf(navArgument("epochDay") { type = NavType.LongType })
-        ) {
-            val epochDay = it.arguments?.getLong("epochDay") ?: 0L
-            DaySummaryScreen(
-                viewModel = hiltViewModel(),
-                epochDay = epochDay,
-                onNavigateBack = { navController.popBackStack() },
-            )
-        }
-        composable(
-            "app_detail/{packageName}",
-            arguments = listOf(navArgument("packageName") { type = NavType.StringType })
-        ) {
-            AppDetailScreen(
-                viewModel = hiltViewModel(),
-                onNavigateBack = { navController.popBackStack() }
-            )
-        }
-        composable("blocklist") {
-            BlocklistScreen(viewModel = hiltViewModel())
-        }
-
-        composable("settings") {
-            SettingsScreen(
-                viewModel = hiltViewModel(),
-                onNavigateBack = { navController.popBackStack() },
-            )
+        composable("budgets") { BlocklistScreen(hiltViewModel()) }
+        composable("focus") { BlocklistScreen(hiltViewModel(), initialTab = 3) }
+        composable("settings") { SettingsScreen(hiltViewModel()) { nav.popBackStack() } }
+    }
+    LaunchedEffect(shortcut) {
+        if (shortcut == "dashboard") {
+            nav.popBackStack("dashboard", false)
+            consumed()
+        } else if (shortcut == "focus" || shortcut == "budgets") {
+            nav.navigate(shortcut) { popUpTo("dashboard"); launchSingleTop = true }
+            consumed()
         }
     }
 }

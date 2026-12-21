@@ -1,185 +1,91 @@
 package com.scaevo.widget
 
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
-import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
-import androidx.glance.action.actionStartActivity
-import androidx.glance.action.clickable
-import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
-import androidx.glance.appwidget.provideContent
-import androidx.glance.background
-import androidx.glance.layout.Box
-import androidx.glance.layout.Alignment
-import androidx.glance.layout.Column
-import androidx.glance.layout.Row
-import androidx.glance.layout.fillMaxSize
-import androidx.glance.layout.fillMaxWidth
-import androidx.glance.layout.height
-import androidx.glance.layout.padding
-import androidx.glance.layout.width
-import androidx.glance.layout.Spacer
-import androidx.glance.text.TextAlign
-import androidx.glance.text.FontWeight
-import androidx.glance.text.Text
-import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
-import com.scaevo.data.usage.UsageStatsHelper
-import com.scaevo.data.settings.UserSettingsRepository
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.RemoteViews
+import com.scaevo.MainActivity
+import com.scaevo.R
+import com.scaevo.data.repository.UsageDay
 import com.scaevo.ui.utils.formatDuration
-import java.time.LocalDate
+import com.scaevo.worker.WidgetRefreshWorker
+import java.time.Instant
 import java.time.ZoneId
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
+import java.time.format.DateTimeFormatter
 
-class UsageWidget : GlanceAppWidget() {
+class UsageWidgetReceiver : AppWidgetProvider() {
+    override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
+    override fun onDisabled(context: Context) = WidgetRefreshWorker.cancel(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
+        WidgetRefreshWorker.refresh(context)
 
-    override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val summary = try {
-            withContext(Dispatchers.IO) { queryLiveTodaySummary(context) }
-        } catch (e: Exception) {
-            WidgetSummary(false, 0L, emptyList())
-        }
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
+        WidgetRefreshWorker.refresh(context)
 
-        provideContent {
-            Box(
-                modifier = GlanceModifier
-                    .fillMaxSize()
-                    .background(ColorProvider(Color(0xFF0D1117)))
-                    .padding(8.dp)
-                    .clickable(actionStartActivity<com.scaevo.MainActivity>())
-            ) {
-                Column(
-                    modifier = GlanceModifier.fillMaxSize(),
-                    verticalAlignment = Alignment.Vertical.CenterVertically,
-                    horizontalAlignment = Alignment.Horizontal.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (summary.hasPermission) formatDuration(summary.totalMs) else "Grant usage access",
-                        style = TextStyle(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 32.sp,
-                            color = ColorProvider(Color(0xFFC9D1D9)),
-                            textAlign = TextAlign.Center
-                        ),
-                        modifier = GlanceModifier.fillMaxWidth()
-                    )
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == REFRESH) WidgetRefreshWorker.refresh(context)
+        else super.onReceive(context, intent)
+    }
 
-                    if (summary.hasPermission && summary.totalMs > 0) {
-                        Spacer(modifier = GlanceModifier.height(8.dp))
-                        Row(
-                            modifier = GlanceModifier.fillMaxWidth().height(8.dp)
-                        ) {
-                            if (summary.segments.isEmpty()) {
-                                Box(
-                                    modifier = GlanceModifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .background(ColorProvider(Color(0xFF30363D)))
-                                ) {}
-                            } else {
-                                summary.segments.forEachIndexed { index, segment ->
-                                    Box(
-                                        modifier = GlanceModifier
-                                            .defaultWeight()
-                                            .height(8.dp)
-                                            .background(ColorProvider(segment.color))
-                                    ) {}
+    companion object {
+        private const val REFRESH = "com.scaevo.widget.REFRESH"
+        fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
+            .getAppWidgetIds(ComponentName(context, UsageWidgetReceiver::class.java))
 
-                                    if (index < summary.segments.lastIndex) {
-                                        Spacer(modifier = GlanceModifier.width(1.dp))
-                                    }
-                                }
-                            }
-                        }
+        fun update(context: Context, ids: IntArray, day: UsageDay?, dark: Boolean) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ink = if (dark) 0xFFF2F4F7.toInt() else 0xFF181D24.toInt()
+            val accent = if (dark) 0xFF97BCFF.toInt() else 0xFF2057AD.toInt()
+            val background = if (dark) 0xFF121519.toInt() else 0xFFFAFAF7.toInt()
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            fun launch(code: Int, route: String) = PendingIntent.getActivity(context, code,
+                Intent(context, MainActivity::class.java).putExtra("shortcut", route)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
+            val refresh = PendingIntent.getBroadcast(context, 3,
+                Intent(context, UsageWidgetReceiver::class.java).setAction(REFRESH), flags)
+            val apps = day?.apps.orEmpty()
+            val total = apps.sumOf { it.totalForegroundMs }
+            val time = day?.let { Instant.ofEpochMilli(it.asOfMs).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("d MMM · HH:mm")) }
+            ids.forEach { id ->
+                val options = manager.getAppWidgetOptions(id)
+                val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
+                val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+                val actions = height >= 120 && width >= 170
+                val available = height - if (actions) 120 else 72
+                val rows = (available / (34 * context.resources.configuration.fontScale)).toInt().coerceIn(0, 3)
+                val views = RemoteViews(context.packageName, R.layout.usage_widget).apply {
+                    setInt(R.id.widget_root, "setBackgroundColor", background)
+                    setTextViewText(R.id.widget_time, time ?: "Scaevo")
+                    setTextViewText(R.id.widget_total, if (day == null) "Check access" else formatDuration(total))
+                    setTextColor(R.id.widget_total, ink)
+                    setTextColor(R.id.widget_time, ink)
+                    setTextColor(R.id.widget_refresh, accent)
+                    setTextColor(R.id.widget_focus, accent)
+                    setTextColor(R.id.widget_budgets, accent)
+                    setOnClickPendingIntent(R.id.widget_root, launch(0, "dashboard"))
+                    setOnClickPendingIntent(R.id.widget_refresh, refresh)
+                    setOnClickPendingIntent(R.id.widget_focus, launch(1, "focus"))
+                    setOnClickPendingIntent(R.id.widget_budgets, launch(2, "budgets"))
+                    setViewVisibility(R.id.widget_actions, if (actions) View.VISIBLE else View.GONE)
+                    removeAllViews(R.id.widget_apps)
+                    apps.take(rows).forEach { app ->
+                        val row = RemoteViews(context.packageName, R.layout.usage_widget_row)
+                        row.setTextViewText(R.id.widget_label, app.appLabel)
+                        row.setTextViewText(R.id.widget_duration, formatDuration(app.totalForegroundMs))
+                        row.setTextColor(R.id.widget_label, ink)
+                        row.setTextColor(R.id.widget_duration, ink)
+                        row.setProgressBar(R.id.widget_share, 1000, (app.totalForegroundMs * 1000 / total.coerceAtLeast(1)).toInt(), false)
+                        addView(R.id.widget_apps, row)
                     }
                 }
+                manager.updateAppWidget(id, views)
             }
         }
     }
-
-    private data class WidgetSegment(
-        val color: Color,
-        val weight: Float,
-    )
-
-    private data class WidgetSummary(
-        val hasPermission: Boolean,
-        val totalMs: Long,
-        val segments: List<WidgetSegment>,
-    )
-
-    private fun queryLiveTodaySummary(context: Context): WidgetSummary {
-        val nowMs = System.currentTimeMillis()
-        val startMs = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val usageStatsHelper = UsageStatsHelper(context)
-
-        val includeHome = context
-            .getSharedPreferences(UserSettingsRepository.PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(UserSettingsRepository.KEY_INCLUDE_HOME, false)
-
-        if (!usageStatsHelper.hasUsagePermission()) {
-            return WidgetSummary(
-                hasPermission = false,
-                totalMs = 0L,
-                segments = emptyList(),
-            )
-        }
-
-        val durations = usageStatsHelper.queryForegroundDurationsForRange(startMs, nowMs, includeHome)
-            .associate { it.packageName to it.totalForegroundMs }
-
-        val totalMs = durations.values.sum()
-
-        val segmentPalette = listOf(
-            Color(0x0E4C92FF),  // Cyan
-            Color(0x028A0FFF),    // Neon Green
-            Color(0x900D09FF),    // Red
-            Color(0xFCD12AAA),  // Yellow
-        )
-        
-        val sortedDurations = durations.entries
-            .sortedByDescending { it.value }
-            .take(4)
-
-        val segments = mutableListOf<WidgetSegment>()
-        var accountedMs = 0L
-        
-        if (totalMs > 0L) {
-            sortedDurations.forEachIndexed { index, entry ->
-                segments.add(
-                    WidgetSegment(
-                        color = segmentPalette[index % segmentPalette.size],
-                        weight = entry.value.toFloat()
-                    )
-                )
-                accountedMs += entry.value
-            }
-            
-            // Add "Other" segment if there's significant remaining time
-            val otherMs = totalMs - accountedMs
-            if (otherMs > totalMs * 0.05) { // Only if > 5%
-                segments.add(
-                    WidgetSegment(
-                        color = Color(0xFF30363D), // Gray
-                        weight = otherMs.toFloat()
-                    )
-                )
-            }
-        }
-
-        return WidgetSummary(
-            hasPermission = true,
-            totalMs = totalMs,
-            segments = segments,
-        )
-    }
-}
-
-class UsageWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = UsageWidget()
 }

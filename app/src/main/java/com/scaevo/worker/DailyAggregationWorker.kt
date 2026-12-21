@@ -2,23 +2,23 @@ package com.scaevo.worker
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
+import androidx.room.withTransaction
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.scaevo.data.db.dao.DailyUsageStatDao
-import com.scaevo.data.db.dao.DailyDeviceSummaryDao
-import com.scaevo.data.db.entity.DailyUsageStat
+import com.scaevo.data.db.AppDatabase
 import com.scaevo.data.db.entity.DailyDeviceSummary
-import com.scaevo.data.settings.UserSettingsRepository
-import com.scaevo.data.usage.UsageStatsHelper
-import com.scaevo.widget.UsageWidget
+import com.scaevo.data.repository.UsageRepository
+import com.scaevo.data.usage.HourArchive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.time.LocalDate
-import java.time.LocalDateTime
+import java.time.ZonedDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.util.concurrent.TimeUnit
@@ -27,64 +27,47 @@ import java.util.concurrent.TimeUnit
 class DailyAggregationWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted params: WorkerParameters,
-    private val usageStatsHelper: UsageStatsHelper,
-    private val dao: DailyUsageStatDao,
-    private val dailyDeviceSummaryDao: DailyDeviceSummaryDao,
-    private val userSettingsRepository: UserSettingsRepository,
+    private val repository: UsageRepository,
+    private val archive: HourArchive,
+    private val database: AppDatabase
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val includeHome = userSettingsRepository.readIncludeHomeScreen()
-        val yesterday = LocalDate.now().minusDays(1)
-        val zoneId = ZoneId.systemDefault()
-        val startMs = yesterday.atStartOfDay(zoneId).toInstant().toEpochMilli()
-        val endMs = yesterday.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
-
-        val rawStats = usageStatsHelper.queryForegroundDurationsForRange(startMs, endMs, includeHome)
-        if (rawStats.isEmpty()) return Result.success()
-
-        val launchCounts = usageStatsHelper.queryLaunchCounts(startMs, endMs, includeHome)
-
-        val entities = rawStats.map { stat ->
-            DailyUsageStat(
-                packageName = stat.packageName,
-                appLabel = usageStatsHelper.getAppLabel(stat.packageName),
-                dateEpochDay = yesterday.toEpochDay(),
-                totalForegroundMs = stat.totalForegroundMs,
-                launchCount = launchCounts[stat.packageName] ?: 0
-            )
-        }.groupBy { normalizeLabel(it.appLabel) }
-            .mapNotNull { (_, items) ->
-                val canonical = items.maxByOrNull { it.totalForegroundMs } ?: return@mapNotNull null
-                canonical.copy(
-                    totalForegroundMs = items.sumOf { it.totalForegroundMs },
-                    launchCount = items.sumOf { it.launchCount }
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val summaries = database.dailyDeviceSummaryDao()
+        val stats = database.dailyUsageStatDao()
+        var missingYesterday = false
+        for (offset in 1L..7L) {
+            val date = today.minusDays(offset)
+            val key = date.toEpochDay()
+            if (summaries.getSummaryForDay(key) != null || stats.getStatsForDay(key).isNotEmpty()) continue
+            val day = repository.readDay(date, zone) ?: return retryIfRecent()
+            // Expired event logs are not evidence of a zero-use day.
+            if (!day.snapshot.hasEvents) {
+                if (offset == 1L) missingYesterday = true
+                continue
+            }
+            withContext(Dispatchers.IO) { archive.save(key, day.snapshot.byPackage) }
+            database.withTransaction {
+                if (summaries.getSummaryForDay(key) != null) return@withTransaction
+                val saved = stats.getStatsForDay(key)
+                // Retain previously collected rows if this is a legacy partial day.
+                val rows = saved.ifEmpty { day.apps }
+                if (saved.isEmpty() && rows.isNotEmpty()) stats.upsertAll(rows)
+                summaries.upsert(
+                    DailyDeviceSummary(
+                        dateEpochDay = key,
+                        totalScreenTimeMs = rows.sumOf { it.totalForegroundMs },
+                        unlockCount = day.snapshot.unlocks
+                    )
                 )
             }
-
-        dao.upsertAll(entities)
-
-        // Trigger widget refresh after data is updated (Phase 2)
-        try {
-            val widgetManager = androidx.glance.appwidget.GlanceAppWidgetManager(applicationContext)
-            widgetManager.getGlanceIds(UsageWidget::class.java)
-                .forEach { id -> UsageWidget().update(applicationContext, id) }
-        } catch (_: Exception) {
-            // Widget may not be placed — ignore
         }
-
-        val unlockCount = usageStatsHelper.queryUnlockCount(startMs, endMs)
-        val totalMs = rawStats.sumOf { it.totalForegroundMs }
-        dailyDeviceSummaryDao.upsert(
-            DailyDeviceSummary(
-                dateEpochDay = yesterday.toEpochDay(),
-                totalScreenTimeMs = totalMs,
-                unlockCount = unlockCount
-            )
-        )
-
-        return Result.success()
+        return if (missingYesterday) retryIfRecent() else Result.success()
     }
+
+    private fun retryIfRecent(): Result = if (runAttemptCount < 3) Result.retry() else Result.failure()
 
     companion object {
         const val WORK_NAME = "DailyAggregation"
@@ -107,14 +90,10 @@ class DailyAggregationWorker @AssistedInject constructor(
         }
 
         private fun computeDelayUntil3Am(): Long {
-            val now = LocalDateTime.now()
-            var next3am = now.toLocalDate().atTime(3, 0)
-            if (now.hour >= 3) next3am = next3am.plusDays(1)
+            val now = ZonedDateTime.now()
+            val date = if (now.hour >= 3) now.toLocalDate().plusDays(1) else now.toLocalDate()
+            val next3am = date.atTime(3, 0).atZone(now.zone)
             return ChronoUnit.MILLIS.between(now, next3am).coerceAtLeast(0)
-        }
-
-        private fun normalizeLabel(label: String): String {
-            return label.trim().lowercase().replace(Regex("\\s+"), " ")
         }
     }
 }

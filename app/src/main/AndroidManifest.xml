@@ -15,12 +15,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".App"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -48,6 +47,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".blocking.BlockedActivity"
+            android:exported="false"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity="com.scaevo.interruption" />
+
         <!-- Accessibility Service for app blocking -->
         <service
             android:name=".blocking.AppBlockingAccessibilityService"
@@ -71,15 +77,6 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Enforcement of app usage limits via accessibility events monitoring and Samsung-specific hardening." />
         </service>
-
-        <!-- Boot receiver to restart foreground service after reboot -->
-        <receiver
-            android:name=".blocking.BootReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
 
         <!-- Glance widget receiver (Phase 2) -->
         <receiver

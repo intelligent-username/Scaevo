@@ -1,96 +1,67 @@
 package com.scaevo.ui.dashboard
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.scaevo.data.db.entity.DailyUsageStat
+import com.scaevo.data.repository.UsageDay
 import com.scaevo.data.repository.UsageRepository
-import com.scaevo.data.settings.UserSettingsRepository
-import com.scaevo.data.usage.UsageStatsHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.flow
+import com.scaevo.blocking.RuleStore
+import com.scaevo.blocking.BudgetPolicy
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.ZoneId
 import javax.inject.Inject
+
+data class DashboardState(
+    val day: UsageDay? = null,
+    val loading: Boolean = true,
+    val policy: BudgetPolicy = BudgetPolicy(),
+    val interventions: Int = 0
+)
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
     private val usageRepository: UsageRepository,
-    private val usageStatsHelper: UsageStatsHelper,
-    private val userSettingsRepository: UserSettingsRepository,
+    private val rules: RuleStore,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
+    private val refresh = Channel<Unit>(Channel.CONFLATED)
+    private val visible = SharingStarted.WhileSubscribed(stopTimeoutMillis = 0)
 
-    private val _todayStats = MutableStateFlow<List<DailyUsageStat>>(emptyList())
-    val todayStats: StateFlow<List<DailyUsageStat>> = _todayStats.asStateFlow()
-
-    private val _hourlyBreakdown = MutableStateFlow(LongArray(24))
-    val hourlyBreakdown: StateFlow<LongArray> = _hourlyBreakdown.asStateFlow()
-
-    private val _unlockCount = MutableStateFlow(0)
-    val unlockCount: StateFlow<Int> = _unlockCount.asStateFlow()
-
-    val isLoading = MutableStateFlow(true)
-
-    init {
-        loadToday(showLoading = true)
-        startLiveRefreshLoop()
-        startMidnightRefreshLoop()
-    }
-
-    fun loadToday(showLoading: Boolean = false) {
-        viewModelScope.launch {
-            if (showLoading) {
-                isLoading.value = true
+    // Scaevo itself is excluded: while this screen is visible only a manual
+    // refresh, a new subscription or a date change normally needs another scan.
+    val state = flow {
+        while (true) {
+            val day = try {
+                usageRepository.readDay()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e("ScaevoDashboard", "Could not load today's usage", error)
+                null
             }
-            val today = LocalDate.now()
-            val startMs = today.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val currentMs = System.currentTimeMillis()
-            
-            _todayStats.value = usageRepository.getTodayLive()
-            _hourlyBreakdown.value = withContext(Dispatchers.IO) {
-                val includeHome = userSettingsRepository.readIncludeHomeScreen()
-                usageStatsHelper.queryHourlyBreakdown(startMs, currentMs, includeHome)
-            }
-            _unlockCount.value = withContext(Dispatchers.IO) {
-                usageStatsHelper.queryUnlockCount(startMs, currentMs)
-            }
-
-            if (showLoading) {
-                isLoading.value = false
+            val zone = ZoneId.systemDefault()
+            val today = LocalDate.now(zone)
+            if (day != null && day.date != today) continue
+            val blocks = context.getSharedPreferences("interventions", Context.MODE_PRIVATE).getInt(today.toString(), 0)
+            emit(DashboardState(day, false, rules.state.value.policy(), blocks))
+            val midnight = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val remaining = (midnight - System.currentTimeMillis()).coerceAtLeast(1L)
+            withTimeoutOrNull(if (day == null) minOf(remaining, 60_000L) else remaining) {
+                refresh.receive()
             }
         }
-    }
+    }.stateIn(viewModelScope, visible, DashboardState())
 
-    private fun startLiveRefreshLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(20_000L)
-                loadToday(showLoading = false)
-            }
-        }
-    }
-
-    private fun startMidnightRefreshLoop() {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(computeDelayUntilNextMidnightMs())
-                loadToday()
-            }
-        }
-    }
-
-    private fun computeDelayUntilNextMidnightMs(): Long {
-        val now = LocalDateTime.now()
-        val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay()
-        val nowMs = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val nextMs = nextMidnight.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        return (nextMs - nowMs).coerceAtLeast(1_000L)
+    fun loadToday() {
+        refresh.trySend(Unit)
     }
 }

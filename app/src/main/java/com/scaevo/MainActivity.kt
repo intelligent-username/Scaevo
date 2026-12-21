@@ -1,6 +1,9 @@
 package com.scaevo
 
 import android.os.Bundle
+import android.content.Intent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -14,15 +17,32 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var userSettingsRepository: UserSettingsRepository
+    override fun onStop() {
+        super.onStop()
+        com.scaevo.worker.WidgetRefreshWorker.refresh(this)
+    }
+    private val shortcut = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shortcut.value = intent.getStringExtra("shortcut")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shortcut.value = intent.getStringExtra("shortcut")
         setContent {
             val darkTheme = userSettingsRepository.darkModeEnabled
                 .collectAsStateWithLifecycle().value
 
             AppTheme(darkTheme = darkTheme) {
-                AppNavGraph()
+                Surface {
+                    AppNavGraph(shortcut.value) {
+                        intent.removeExtra("shortcut")
+                        shortcut.value = null
+                    }
+                }
             }
         }
     }

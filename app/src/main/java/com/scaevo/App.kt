@@ -22,6 +22,8 @@ class App : Application(), Configuration.Provider {
         super.onCreate()
         val workManager = WorkManager.getInstance(this)
         com.scaevo.worker.DailyAggregationWorker.schedule(workManager)
-        com.scaevo.worker.WidgetRefreshWorker.schedule(workManager)
+        if (com.scaevo.widget.UsageWidgetReceiver.ids(this).isNotEmpty()) {
+            com.scaevo.worker.WidgetRefreshWorker.schedule(this)
+        } else com.scaevo.worker.WidgetRefreshWorker.cancel(this)
     }
 }

@@ -1,0 +1,29 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:gravity="center_vertical" android:paddingHorizontal="12dp"
+    android:background="#121519">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/widget_time" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textSize="12sp" android:maxLines="1" />
+            <TextView android:id="@+id/widget_total" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textSize="24sp" android:textStyle="bold"
+                android:autoSizeTextType="uniform" android:autoSizeMinTextSize="13sp"
+                android:autoSizeMaxTextSize="26sp" android:maxLines="1" />
+        </LinearLayout>
+        <TextView android:id="@+id/widget_refresh" android:layout_width="48dp" android:layout_height="48dp"
+            android:gravity="center" android:text="↻" android:textSize="26sp" android:contentDescription="Refresh usage" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_apps" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" />
+    <LinearLayout android:id="@+id/widget_actions" android:layout_width="match_parent"
+        android:layout_height="48dp" android:orientation="horizontal">
+        <TextView android:id="@+id/widget_focus" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center" android:text="Focus" android:textSize="14sp" />
+        <TextView android:id="@+id/widget_budgets" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center" android:text="Budgets" android:textSize="14sp" />
+    </LinearLayout>
+</LinearLayout>

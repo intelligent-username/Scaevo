@@ -1,98 +1,259 @@
 package com.scaevo.blocking
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Intent
+import android.os.PowerManager
+import android.provider.Settings
+import android.telecom.TelecomManager
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import com.scaevo.data.repository.BlocklistRepository
+import androidx.core.app.NotificationCompat
+import com.scaevo.R
 import com.scaevo.data.usage.UsageStatsHelper
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
+import java.time.LocalDate
+import java.time.ZonedDateTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class AppBlockingAccessibilityService : AccessibilityService() {
 
-    // Services cannot use @Inject directly with Hilt. Use EntryPoint instead.
     private val entryPoint by lazy {
         EntryPointAccessors.fromApplication(
             applicationContext,
             BlockingServiceEntryPoint::class.java
         )
     }
-    private val blocklistRepo by lazy { entryPoint.blocklistRepository() }
+    private val rules by lazy { entryPoint.ruleStore() }
     private val usageStatsHelper by lazy { entryPoint.usageStatsHelper() }
+    private val history by lazy { getSharedPreferences("interventions", MODE_PRIVATE) }
 
-    // Cache the blocklist to avoid a DB hit on every window event.
-    // Refresh frequently so limit edits are reflected quickly.
-    private var cachedBlocklist: Map<String, Int?> = emptyMap()
-    private var cacheTimestamp = 0L
-    private val cacheLifetimeMs = 5_000L
-    private var lastBlockActionMsByPackage: MutableMap<String, Long> = mutableMapOf()
+    private var connection: CoroutineScope? = null
+    private var decision: Job? = null
+    private var observedPackage: String? = null
+    private var lastWindowTime = 0L
+    private val scanLock = Mutex()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // Phase 2: start foreground service for Samsung hardening
-        BlockingForegroundService.start(applicationContext)
-        refreshCache()
-    }
-
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val packageName = event.packageName?.toString() ?: return
-
-        // Ignore system UI, launcher, and self
-        if (packageName == "com.android.systemui" ||
-            usageStatsHelper.isHomePackage(packageName) ||
-            packageName == applicationContext.packageName) return
-
-        refreshCacheIfStale()
-
-        val limitMinutes = cachedBlocklist[packageName]
-        if (cachedBlocklist.containsKey(packageName)) {
-            if (limitMinutes == null) {
-                // Hard block
-                blockPackage(packageName)
-            } else {
-                // Check if limit exceeded
-                Thread {
-                    val today = java.time.LocalDate.now()
-                    val startMs = today.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-                    val endMs = System.currentTimeMillis()
-                    val stats = usageStatsHelper.queryForegroundDurationsForRange(startMs, endMs)
-                    val usedMs = stats.find { it.packageName == packageName }?.totalForegroundMs ?: 0L
-                    if (usedMs >= limitMinutes * 60_000L) {
-                        blockPackage(packageName)
+        disconnect()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        connection = scope
+        try {
+            BlockingForegroundService.start(applicationContext)
+        } catch (error: IllegalStateException) {
+            Log.w(TAG, "Foreground service start rejected", error)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Foreground service start denied", error)
+        }
+        scope.launch {
+            while (isActive) {
+                try {
+                    rules.refresh()
+                    connected.value = true
+                    rules.state.collectLatest { settings ->
+                        evaluateWindow()
+                        val due = settings.ledger.pending.values.map { it.dueMs } +
+                            listOfNotNull(settings.focus?.untilMs)
+                        due.minOrNull()?.let {
+                            delay((it - System.currentTimeMillis()).coerceAtLeast(1L))
+                            rules.refresh()
+                        }
                     }
-                }.start()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.e(TAG, "Cannot load blocking rules", error)
+                    connected.value = false
+                    delay(10_000)
+                }
             }
         }
     }
 
-    override fun onInterrupt() { /* Required override */ }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event.eventTime < lastWindowTime) return
+        lastWindowTime = event.eventTime
+        val target = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        if (target == observedPackage && decision?.isActive == true) return
+        observedPackage = target
+        evaluateWindow()
+    }
 
-    private fun refreshCacheIfStale() {
-        if (System.currentTimeMillis() - cacheTimestamp > cacheLifetimeMs) {
-            refreshCache()
+    private fun essential(target: String): Boolean {
+        if (target == packageName || target in systemPackages) return true
+        val input = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        if (input?.let { ComponentName.unflattenFromString(it)?.packageName } == target) return true
+        val telecom = getSystemService(TELECOM_SERVICE) as? TelecomManager
+        return target == telecom?.defaultDialerPackage || usageStatsHelper.isHomePackage(target)
+    }
+
+    private fun evaluateWindow() {
+        decision?.cancel()
+        val scope = connection ?: return
+        val target = observedPackage ?: return
+        val settings = rules.state.value
+        val policy = settings.policy()
+        val targets = setOfNotNull(target, policy.categories[target])
+        val timed = targets.any { it in policy.limits }
+        val scheduled = policy.schedules.any { it.target in targets }
+        if (!timed && !scheduled && policy.focus?.targets?.any { it in targets } != true) return
+        if (essential(target)) return
+        decision = scope.launch {
+            while (isActive && observedPackage == target && settings == rules.state.value) {
+                if (!awake()) {
+                    observedPackage = null
+                    return@launch
+                }
+                val now = ZonedDateTime.now()
+                val current = settings.policy(now.toLocalDate())
+                val preliminary = current.evaluate(target, now, emptyMap())
+                val result = if (!preliminary.blocked && preliminary.remainingMs != null) {
+                    current.evaluate(target, now, usageToday(now))
+                } else preliminary
+                if (result.blocked) {
+                    redirect(target, settings, result)
+                    return@launch
+                }
+                val remaining = result.remainingMs
+                if (remaining == null && !scheduled) return@launch
+                val boundary = now.withSecond(0).withNano(0).plusMinutes(1).toInstant().toEpochMilli()
+                var deadline = boundary
+                if (remaining != null) {
+                    val budget = result.target ?: return@launch
+                    val cap = current.limits.getValue(budget)
+                    val thresholds = listOf(60, 15, 5, 1).filter { it < cap }
+                    thresholds.lastOrNull { remaining <= it * 60_000L }?.let {
+                        warn(budget, settings.names[budget] ?: usageStatsHelper.getAppLabel(target), it)
+                    }
+                    val next = thresholds.firstOrNull { it * 60_000L < remaining } ?: 0
+                    deadline = minOf(deadline, now.toInstant().toEpochMilli() + remaining - next * 60_000L)
+                }
+                if (remaining != null) deadline = minOf(deadline, now.toInstant().toEpochMilli() + 15_000L)
+                delay((deadline - System.currentTimeMillis()).coerceAtLeast(250L))
+            }
         }
     }
 
-    private fun refreshCache() {
-        cachedBlocklist = blocklistRepo.getEnabledBlockedAppsSync()
-            .associate { it.packageName to it.dailyLimitMinutes }
-        cacheTimestamp = System.currentTimeMillis()
+    private fun awake() = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive &&
+        !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
+    private suspend fun usageToday(now: ZonedDateTime): Map<String, Long>? =
+        withContext(Dispatchers.IO) {
+            // Android's synchronous event query cannot be cancelled mid-scan.
+            scanLock.withLock {
+                try {
+                    val start = now.toLocalDate().atStartOfDay(now.zone).toInstant().toEpochMilli()
+                    usageStatsHelper.snapshot(start, now.toInstant().toEpochMilli(), zone = now.zone)
+                        ?.takeIf { it.hasEvents }?.byPackage?.mapValues { it.value.sum() }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w(TAG, "Usage unavailable; enforcing timed restriction", error)
+                    null
+                }
+            }
+        }
+
+    private suspend fun redirect(target: String, settings: RuleSettings, result: BudgetPolicy.Decision) {
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(200)
+            if (!awake() || target != observedPackage || settings != rules.state.value || essential(target)) return
+            if (performGlobalAction(GLOBAL_ACTION_HOME)) {
+                observedPackage = null
+                val key = LocalDate.now().toString()
+                history.edit().putInt(key, history.getInt(key, 0) + 1).apply()
+                val group = result.target?.let { settings.names[it] }
+                val notice = Intent(this, BlockedActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra("label", usageStatsHelper.getAppLabel(target))
+                    .putExtra("reason", listOfNotNull(group, result.reason).joinToString(" · "))
+                    .putExtra("until", result.untilMs ?: 0L)
+                try {
+                    startActivity(notice)
+                } catch (error: SecurityException) {
+                    Log.w(TAG, "Block notice unavailable", error)
+                }
+                return
+            }
+        }
+        Log.w(TAG, "HOME action rejected after retries")
     }
 
-    private fun blockPackage(packageName: String) {
-        val now = System.currentTimeMillis()
-        val lastAction = lastBlockActionMsByPackage[packageName] ?: 0L
-        if (now - lastAction < 2_500L) return
-        lastBlockActionMsByPackage[packageName] = now
-        performGlobalAction(GLOBAL_ACTION_HOME)
+    private fun warn(target: String, label: String, minutes: Int) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val key = "warning:$target:$minutes"
+        val day = LocalDate.now().toEpochDay()
+        if (history.getLong(key, -1) == day || !manager.areNotificationsEnabled()) return
+        val channel = "budget_warnings"
+        manager.createNotificationChannel(NotificationChannel(channel, "Time remaining", NotificationManager.IMPORTANCE_DEFAULT))
+        val notice = NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(label).setContentText("$minutes min left today").setAutoCancel(true).build()
+        try {
+            manager.notify(target, minutes, notice)
+            history.edit().putLong(key, day).apply()
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Warning permission denied", error)
+        }
+    }
+
+    override fun onInterrupt() {
+        decision?.cancel()
+        observedPackage = null
+    }
+
+    override fun onUnbind(intent: Intent): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        disconnect()
+        super.onDestroy()
+    }
+
+    private fun disconnect() {
+        connection?.cancel()
+        connection = null
+        decision = null
+        observedPackage = null
+        connected.value = false
+        stopService(Intent(this, BlockingForegroundService::class.java))
+    }
+
+    companion object {
+        val connected = MutableStateFlow(false)
+        private const val TAG = "ScaevoBlocking"
+        val systemPackages = setOf("android", "com.android.systemui", "com.android.settings",
+            "com.android.phone", "com.android.server.telecom", "com.android.emergency",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.samsung.android.dialer", "com.android.dialer", "com.google.android.dialer")
     }
 
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface BlockingServiceEntryPoint {
-        fun blocklistRepository(): BlocklistRepository
+        fun ruleStore(): RuleStore
         fun usageStatsHelper(): UsageStatsHelper
     }
 }

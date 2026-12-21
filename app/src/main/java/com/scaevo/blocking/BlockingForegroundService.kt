@@ -15,7 +15,7 @@ class BlockingForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -33,7 +33,7 @@ class BlockingForegroundService : Service() {
 
         return NotificationCompat.Builder(this, channelId)
             .setContentTitle("Scaevo")
-            .setContentText("App blocking is active")
+            .setContentText("Monitoring app limits")
             .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

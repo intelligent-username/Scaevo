@@ -25,7 +25,4 @@ class BlocklistRepository @Inject constructor(
     suspend fun updateAppLimit(app: BlockedApp, limitMinutes: Int?) {
         dao.update(app.copy(dailyLimitMinutes = limitMinutes))
     }
-
-    /** Synchronous — called from AccessibilityService background thread */
-    fun getEnabledBlockedAppsSync(): List<BlockedApp> = dao.getEnabledBlockedAppsSync()
 }
