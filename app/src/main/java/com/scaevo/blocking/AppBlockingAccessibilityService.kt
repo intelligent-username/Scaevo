@@ -216,6 +216,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
                 val notice = Intent(this, BlockedActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     .putExtra("label", usageStatsHelper.getAppLabel(target))
+                    .putExtra("categoryIcon", result.target?.let { settings.icons[it] })
                     .putExtra("reason", listOfNotNull(group, result.reason).joinToString(" · "))
                     .putExtra("until", result.untilMs ?: 0L)
                 try {

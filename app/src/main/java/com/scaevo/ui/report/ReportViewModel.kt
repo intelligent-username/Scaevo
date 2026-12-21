@@ -41,9 +41,10 @@ class ReportViewModel @Inject constructor(
         val settings = rules.refresh()
         val today = LocalDate.now()
         val prior = range.shift(-1)
+        // A slow historical read may finish in the next hour. Never extend the live sample.
+        val hour = java.time.LocalTime.now().hour
         val days = reader.read(range, pkg)
         val previousDays = reader.read(prior, pkg)
-        val hour = java.time.LocalTime.now().hour
         fun observe(day: ReportDay) = Observation(day.date,
             day.apps.associate { it.packageName to it.totalForegroundMs }, day.bins,
             day.unlocks != null, if (day.live) hour else 24)

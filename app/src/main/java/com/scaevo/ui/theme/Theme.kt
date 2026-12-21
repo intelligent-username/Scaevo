@@ -57,8 +57,8 @@ fun seriesColor(id: String): Color {
         val index = when (id) {
             "@autoSocial" -> 0
             "@autoProductivity", "@autoWork" -> 1
-            "@autoVideo" -> 2
-            "@autoWeb" -> 3
+            "@autoVideo", "@autoEntertainment" -> 2
+            "@autoWeb", "@autoGames" -> 3
             "@autoFinance" -> 4
             else -> (id.hashCode() and Int.MAX_VALUE) % colors.size
         }

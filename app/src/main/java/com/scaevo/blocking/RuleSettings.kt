@@ -45,6 +45,9 @@ data class RuleSettings(
     val revision: Long = 0
 ) {
     val names by lazy { ledger.active.section("name") }
+    val icons by lazy {
+        names.mapValues { (id, name) -> ledger.active["icon:$id"] ?: defaultSymbol(id, name) }
+    }
     val presets by lazy { ledger.active.section("preset").mapValues { FocusPreset.decode(it.value) } }
 
     private val basePolicy by lazy { with(ledger.active) {

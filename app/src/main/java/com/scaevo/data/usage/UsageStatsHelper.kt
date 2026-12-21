@@ -28,7 +28,7 @@ class UsageStatsHelper @Inject constructor(
     ): UsageSnapshot? {
         if (!hasUsagePermission() || endMs < startMs) return null
         val timeline = UsageTimeline(startMs, endMs, zone)
-        val ignored = excluded + setOf(context.packageName, "android", "com.android.systemui") +
+        val ignored = excluded + setOf("android", "com.android.systemui") +
             listOfNotNull(if (includeHomeScreen) null else currentHome())
         val events = usage.queryEvents(startMs - 86_400_000L, endMs) ?: return null
         val event = Event()
@@ -37,7 +37,10 @@ class UsageStatsHelper @Inject constructor(
             timeline.observe(time)
             when (event.eventType) {
                 Event.ACTIVITY_RESUMED -> timeline.resume(
-                    time, event.packageName?.takeUnless { it.isBlank() || it in ignored }, event.className
+                    time, event.packageName?.takeUnless {
+                        it.isBlank() || it in ignored ||
+                            (it == context.packageName && event.className == com.scaevo.blocking.BlockedActivity::class.java.name)
+                    }, event.className
                 )
                 Event.ACTIVITY_PAUSED, Event.ACTIVITY_STOPPED ->
                     timeline.pause(time, event.packageName, event.className)
@@ -90,7 +93,7 @@ class UsageStatsHelper @Inject constructor(
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val home = currentHome()
         return packages.queryIntentActivities(intent, 0)
-            .filter { it.activityInfo.packageName != context.packageName && it.activityInfo.packageName != home }
+            .filter { it.activityInfo.packageName != home }
             .distinctBy { it.activityInfo.packageName }
             .map { result ->
                 val info = result.activityInfo

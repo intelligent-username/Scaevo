@@ -6,8 +6,9 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +24,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.scaevo.blocking.*
+import com.scaevo.ui.components.CategoryIcon
+import com.scaevo.ui.theme.seriesColor
 import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.format.TextStyle
@@ -40,17 +43,25 @@ internal fun RuleEditor(
     val targetNames = settings.names + apps
     val focus = kind == "preset"
     val window = kind == "window"
-    val category = kind == "name"
-    val members = kind == "members"
+    val category = kind == "name" || kind == "finance"
+    val members = kind == "members" || category
+    val self = LocalContext.current.packageName
     val preset = settings.presets[id]
     val schedule = settings.ledger.active[editor]?.takeIf { window }?.let(::decodeWindow)
     val initial = policy.limits[id]
     var mode by rememberSaveable(editor) { mutableStateOf(when (initial) {
         null -> "None"; 0 -> "Block"; else -> "Daily"
     }) }
-    var title by rememberSaveable(editor) { mutableStateOf(preset?.name ?: settings.names[id].orEmpty()) }
+    var title by rememberSaveable(editor) {
+        mutableStateOf(if (kind == "finance") "Finance" else preset?.name ?: settings.names[id].orEmpty())
+    }
+    var symbol by rememberSaveable(editor) {
+        mutableStateOf(if (kind == "finance") "Wallet" else settings.icons[id])
+    }
+    var choosingIcon by rememberSaveable(editor) { mutableStateOf(kind == "name") }
     var minutes by rememberSaveable(editor) {
-        mutableStateOf((preset?.minutes ?: initial?.takeIf { it > 0 } ?: 30).toString())
+        mutableStateOf(if (members) initial?.toString().orEmpty()
+            else (preset?.minutes ?: initial?.takeIf { it > 0 } ?: 30).toString())
     }
     var excluded by rememberSaveable(editor) { mutableStateOf(id in policy.excluded) }
     var group by rememberSaveable(editor) { mutableStateOf(policy.categories[id]) }
@@ -67,36 +78,72 @@ internal fun RuleEditor(
     }
     var moveDraft by remember(editor) { mutableStateOf<Map<String, String?>?>(null) }
     val validMinutes = (minutes.toIntOrNull() ?: 0) in 1..1440
+    val validLimit = minutes.isEmpty() || (minutes.toIntOrNull() ?: -1) in 0..1440
     val valid = when {
-        focus -> title.isNotBlank() && validMinutes && selected.isNotEmpty()
+        focus -> title.isNotBlank() && displayName(title).length <= 80 && validMinutes && selected.isNotEmpty()
         window -> days.isNotEmpty() && selected.isNotEmpty()
-        category || members -> title.trim().isNotEmpty() && title.trim().length <= 60
+        members -> title.isNotBlank() && displayName(title).length <= 60 && symbol != null && validLimit
         else -> mode != "Daily" || validMinutes
     }
     val heading = when {
         focus -> "Focus preset"
         window -> "Block window"
-        category -> "Category"
-        members -> settings.names[id] ?: id
+        category -> "New category"
+        members -> "Select apps"
         else -> targetNames[id] ?: id
     }
     AlertDialog(
         onDismissRequest = close,
-        title = { Text(heading) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(heading, Modifier.weight(1f))
+                if (members && symbol != null) IconButton(onClick = { choosingIcon = !choosingIcon },
+                    modifier = Modifier.semantics { contentDescription = "Change icon: $symbol" }) {
+                    CategoryIcon(symbol, tint = if (category) MaterialTheme.colorScheme.primary else seriesColor(id))
+                }
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (category || members || focus) {
-                    OutlinedTextField(title, { title = it.take(60) }, singleLine = true, label = { Text("Name") },
-                        isError = (category || members) && title.trim().isEmpty(),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                if (members || focus) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedTextField(title, { title = it.take(if (focus) 80 else 60) },
+                            Modifier.weight(EditorNameWeight), singleLine = true, label = { Text("Name") },
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
+                        OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
+                            Modifier.weight(1f), singleLine = true,
+                            label = { Text(if (focus) "Minutes" else "Limit (min)", style = MaterialTheme.typography.bodySmall) },
+                            isError = if (focus) !validMinutes else !validLimit,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    }
                 }
                 if (members) {
-                    if (suggested.isNotEmpty()) Text("Review the suggested Finance apps before saving.")
-                    TargetPicker(emptyMap(), apps, memberSelection.toSet(), false) {
+                    if (choosingIcon) {
+                        Text("Choose an icon", style = MaterialTheme.typography.titleSmall)
+                        LazyVerticalGrid(GridCells.Adaptive(48.dp), Modifier.heightIn(max = 240.dp)) {
+                            items(categorySymbols, key = { it }) { option ->
+                                FilledTonalIconToggleButton(checked = symbol == option, onCheckedChange = {
+                                    symbol = option
+                                    choosingIcon = false
+                                }, modifier = Modifier.semantics { contentDescription = option }) {
+                                    CategoryIcon(option, tint = LocalContentColor.current)
+                                }
+                            }
+                        }
+                    }
+                    TargetPicker(emptyMap(), apps, memberSelection.toSet(), false, settings.icons,
+                        filterSelection = true, hint = when {
+                            minutes.isEmpty() -> "No daily limit. Enter 1–1440 minutes or 0 to always block."
+                            minutes.toIntOrNull() == 0 -> "Always blocked. Clear the limit to remove the block."
+                            !validMinutes -> "Use 1–1440 minutes, 0 to block or leave blank."
+                            else -> "Daily limit. Clear for no limit or enter 0 to always block."
+                        } + if (suggested.isNotEmpty()) "\nReview the suggested Finance apps before saving." else "") {
                         memberSelection = it.toList()
                     }
                 }
-                if (!category && !members && !focus && !window) {
+                if (kind == "limit" && id == self) {
+                    Text("Scaevo tracks its own usage but stays accessible so you can manage restrictions.")
+                } else if (kind == "limit") {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("None", "Daily", "Block").forEach {
                             FilterChip(mode == it, { mode = it }, { Text(it) })
@@ -104,7 +151,7 @@ internal fun RuleEditor(
                     }
                     if (mode == "Block") Text("Always blocked", color = MaterialTheme.colorScheme.error)
                 }
-                if (focus || mode == "Daily" && !category && !members && !window) {
+                if (mode == "Daily" && kind == "limit" && id != self) {
                     OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
                         singleLine = true, label = { Text("Minutes (1–1440)") },
                         isError = !validMinutes,
@@ -117,7 +164,9 @@ internal fun RuleEditor(
                     }
                     Text("Category", style = MaterialTheme.typography.titleSmall)
                     (mapOf("" to "Unassigned") + settings.names).forEach { (key, label) ->
-                        Choice(label, group.orEmpty() == key) { group = key.takeIf { it.isNotEmpty() } }
+                        Choice(label, group.orEmpty() == key, key, settings.icons[key]) {
+                            group = key.takeIf { it.isNotEmpty() }
+                        }
                     }
                 }
                 if (window) {
@@ -134,7 +183,10 @@ internal fun RuleEditor(
                     }
                 }
                 if (focus || window) {
-                    TargetPicker(settings.names, apps, selected.toSet(), window) { selected = it.toList() }
+                    TargetPicker(settings.names, apps - self, selected.toSet(), window, settings.icons,
+                        filterSelection = focus, hint = if (focus && !validMinutes) "Use 1–1440 minutes." else null) {
+                        selected = it.toList()
+                    }
                 }
                 if (settings.ledger.delayDays > 0) Text("Protected changes wait ${settings.ledger.delayDays * 24} hours")
             }
@@ -145,10 +197,12 @@ internal fun RuleEditor(
                 val edits = mutableMapOf<String, String?>()
                 when {
                     members -> {
-                        memberEdits(id, apps, policy.categories, memberSelection.toSet()).let(edits::putAll)
-                        if (title.trim() != settings.names[id]) edits["name:$id"] = displayName(title)
+                        if (title.trim() != settings.names[key]) edits["name:$key"] = displayName(title)
+                        if (category || symbol != settings.icons[key] || "name:$key" in edits) edits["icon:$key"] = symbol
+                        val cap = minutes.toIntOrNull()
+                        if (cap != initial) edits["limit:$key"] = cap?.toString()
+                        edits.putAll(memberEdits(key, apps, policy.categories, memberSelection.toSet()))
                     }
-                    category -> edits["name:$key"] = displayName(title)
                     focus -> edits["preset:$key"] = FocusPreset(displayName(title), minutes.toInt(), selected.toSet()).encode()
                     window -> edits["window:$key"] = WindowRule(selected.first(), days.toSet(), start, end).encode()
                     else -> {
@@ -192,10 +246,11 @@ private fun memberEdits(id: String, apps: Map<String, String>, categories: Map<S
     }.toMap()
 
 @Composable
-private fun Choice(label: String, selected: Boolean, select: () -> Unit) {
+private fun Choice(label: String, selected: Boolean, id: String, symbol: String?, select: () -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(selected, role = Role.Checkbox) { select() }.heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(selected, null)
+        if (symbol != null) CategoryIcon(symbol, Modifier.padding(start = 12.dp), seriesColor(id))
         Text(label, Modifier.padding(start = 12.dp))
     }
 }

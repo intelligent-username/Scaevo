@@ -57,6 +57,7 @@ internal fun ChartTouchArea(
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val dimensions = Size(size.width.toFloat(), size.height.toFloat())
                 selection = currentHit(down.position, dimensions)?.let { down.position to it }
+                var scrubbing = false
                 try { do {
                     val event = awaitPointerEvent(PointerEventPass.Main)
                     val change = event.changes.firstOrNull { it.id == down.id }
@@ -65,8 +66,13 @@ internal fun ChartTouchArea(
                         break
                     }
                     selection = currentHit(change.position, dimensions)?.let { change.position to it }
+                    val travel = change.position - down.position
+                    if (!scrubbing && kotlin.math.abs(travel.x) > viewConfiguration.touchSlop &&
+                        kotlin.math.abs(travel.x) > kotlin.math.abs(travel.y)) scrubbing = true
+                    // Horizontal inspection belongs to the graph, not the parent tab gesture.
+                    if (scrubbing) change.consume()
                     val final = awaitPointerEvent(PointerEventPass.Final)
-                    if (final.changes.any { it.id == down.id && it.isConsumed }) break
+                    if (!scrubbing && final.changes.any { it.id == down.id && it.isConsumed }) break
                 } while (true) } finally { selection = null }
             }
         }

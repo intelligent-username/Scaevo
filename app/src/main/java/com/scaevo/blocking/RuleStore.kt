@@ -24,6 +24,8 @@ class RuleStore @Inject constructor(
     private val usage: UsageStatsHelper
 ) {
     private val prefs = context.getSharedPreferences("scaevo_policy", Context.MODE_PRIVATE)
+    private val self = context.packageName
+    private val starters = starterRules(self)
     private val evidence = BudgetEvidence(context, usage)
     private val lock = Mutex()
     private val mutable = MutableStateFlow(
@@ -35,6 +37,21 @@ class RuleStore @Inject constructor(
     private var receipt: UndoReceipt? = null
     private var revision = 0L
     private var nextReceipt = 0L
+
+    private fun initializeCategories(state: RuleSettings): RuleSettings {
+        val ledger = state.ledger
+        if (ledger.active.isEmpty() && ledger.pending.isEmpty() && state.revision == 0L) {
+            return state.copy(ledger = RuleLedger(starters))
+        }
+        val key = "category:$self"
+        if (key in ledger.active || key in ledger.pending || self in state.policy().excluded) return state
+        val existing = state.names.entries.firstOrNull { it.value.equals("Productivity", true) }?.key
+        val id = existing ?: generateSequence(1) { it + 1 }
+            .map { if (it == 1) "@autoProductivity" else "@autoProductivity$it" }
+            .first { it !in state.names }
+        val names = if (existing == null) mapOf("name:$id" to "Productivity") else emptyMap()
+        return state.copy(ledger = ledger.copy(active = ledger.active + names + (key to id)))
+    }
 
     suspend fun refresh() = change { state, _ -> state }
 
@@ -123,7 +140,7 @@ class RuleStore @Inject constructor(
         fun reference(key: String, value: String) {
             when (key.substringBefore(':')) {
                 "category" -> checkTarget(value)
-                "limit", "relax" -> checkTarget(key.substringAfter(':'))
+                "limit", "relax", "icon" -> checkTarget(key.substringAfter(':'))
                 "window" -> checkTarget(decodeWindow(value).target)
                 "preset" -> FocusPreset.decode(value).targets.forEach(::checkTarget)
             }
@@ -132,11 +149,14 @@ class RuleStore @Inject constructor(
         ledger.pending.forEach { (key, edit) -> edit.value?.let { reference(key, it) } }
     }
 
+    private fun RuleSettings.canRestoreRules(): Boolean =
+        (ledger.active.isEmpty() || revision <= 1L && ledger.active == starters) &&
+            ledger.pending.isEmpty() && focus == null && policy().spentFloors.isEmpty()
+
     suspend fun restoreIfEmpty(values: Map<String, String>): Boolean {
         var restored = false
-        change { current, now ->
-            if (current.ledger.active.isNotEmpty() || current.ledger.pending.isNotEmpty() ||
-                current.focus != null || current.policy().spentFloors.isNotEmpty()) return@change current
+        change(restoring = true) { current, now ->
+            if (!current.canRestoreRules()) return@change current
             values.forEach { (key, value) ->
                 validate(key, value)
                 RuleLedger().edit(key, value, now)
@@ -151,7 +171,11 @@ class RuleStore @Inject constructor(
     }
 
     suspend fun editAll(changes: Map<String, String?>) = change { current, now ->
-        val ledger = changes.entries.fold(current.ledger) { rules, (key, value) ->
+        val edits = changes.toMutableMap()
+        changes.forEach { (key, value) ->
+            if (key.startsWith("name:") && value == null) edits["icon:${key.substringAfter(':')}"] = null
+        }
+        val ledger = edits.entries.fold(current.ledger) { rules, (key, value) ->
             validate(key, value)
             val old = rules.active[key]
             val extendsRestriction = when {
@@ -171,6 +195,7 @@ class RuleStore @Inject constructor(
         changes.forEach { (key, value) ->
             if (value != null && key.startsWith("relax:@")) require(key.substringAfter(':') in names)
             if (value != null && key.startsWith("category:")) require(value in names)
+            if (value != null && key.startsWith("icon:")) require(key.substringAfter(':') in names)
         }
         current.copy(ledger = ledger)
     }
@@ -191,6 +216,7 @@ class RuleStore @Inject constructor(
 
     private suspend fun change(
         onCommitted: (RuleSettings) -> Unit = {},
+        restoring: Boolean = false,
         transform: (RuleSettings, Long) -> RuleSettings
     ): RuleSettings =
         withContext(Dispatchers.IO) {
@@ -202,15 +228,23 @@ class RuleStore @Inject constructor(
                         .associate { "limit:${it.packageName}" to (it.dailyLimitMinutes ?: 0).toString() }
                     original.copy(ledger = RuleLedger(limits + original.ledger.active), seeded = true)
                 }
-                val ready = current.copy(
+                val initial = current.copy(
                     ledger = current.ledger.effective(now),
                     focus = current.focus?.takeIf { it.untilMs > now }
                 )
+                val seedCategories = !prefs.getBoolean("category_defaults_v1", false)
+                val ready = if (seedCategories) initializeCategories(initial) else initial
                 if (invalidatesUndo(current.ledger, ready.ledger) || current.focus != ready.focus) clearUndo()
-                val proposed = preserveConsumption(current, transform(ready, now))
+                val transformed = transform(ready, now)
+                // Replacing pristine defaults is not a member move in an existing shared budget.
+                val proposed = if (restoring && current.canRestoreRules()) transformed
+                else preserveConsumption(current, transformed)
                 val updated = if (proposed != original) proposed.copy(revision = original.revision + 1) else original
+                if (updated != original || seedCategories) {
+                    check(prefs.edit().putString("rules", updated.encode())
+                        .putBoolean("category_defaults_v1", true).commit())
+                }
                 if (updated != original) {
-                    check(prefs.edit().putString("rules", updated.encode()).commit())
                     revision++
                     clearUndo()
                     mutable.value = updated
@@ -260,6 +294,7 @@ class RuleStore @Inject constructor(
             "delay" -> require(key == "delay")
             "limit" -> require(key.substringAfter(':', "").isNotBlank())
             "name" -> require(value == null || value.isNotBlank() && value.length <= 60)
+            "icon" -> require(key.startsWith("icon:@") && (value == null || value in categorySymbols))
             "category" -> require(value == null || value.startsWith("@"))
             "exclude", "protect" -> require(value == null || value in setOf("0", "1"))
             "relax" -> require(value == null || value == "1")

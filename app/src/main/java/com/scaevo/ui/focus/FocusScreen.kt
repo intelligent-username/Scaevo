@@ -127,7 +127,8 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         AlertDialog(onDismissRequest = { picking = false }, title = { Text("Relax access") },
             text = {
                 if (apps == null) Text("Loading apps…")
-                else TargetPicker(rules.names, apps.orEmpty(), draft, false) { draft = it }
+                else TargetPicker(rules.names, apps.orEmpty() - androidx.compose.ui.platform.LocalContext.current.packageName,
+                    draft, false, rules.icons) { draft = it }
             },
             confirmButton = {
                 TextButton(onClick = {

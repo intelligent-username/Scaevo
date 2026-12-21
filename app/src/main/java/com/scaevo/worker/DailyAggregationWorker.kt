@@ -3,7 +3,6 @@ package com.scaevo.worker
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.room.withTransaction
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -38,7 +37,8 @@ class DailyAggregationWorker @AssistedInject constructor(
         val summaries = database.dailyDeviceSummaryDao()
         val stats = database.dailyUsageStatDao()
         var missingYesterday = false
-        for (offset in 1L..7L) {
+        // This bounds recovery from Android's rotating event log, never the stored history.
+        for (offset in 1L..RECOVERY_DAYS) {
             val date = today.minusDays(offset)
             val key = date.toEpochDay()
             if (summaries.getSummaryForDay(key) != null || stats.getStatsForDay(key).isNotEmpty()) continue
@@ -71,20 +71,17 @@ class DailyAggregationWorker @AssistedInject constructor(
 
     companion object {
         const val WORK_NAME = "DailyAggregation"
+        private const val RECOVERY_DAYS = 7L
 
         fun schedule(workManager: WorkManager) {
-            val constraints = Constraints.Builder()
-                .setRequiresBatteryNotLow(true)
-                .build()
-
-            val request = PeriodicWorkRequestBuilder<DailyAggregationWorker>(1, TimeUnit.DAYS)
-                .setConstraints(constraints)
+            // Give a missed overnight run another opportunity before the next midnight.
+            val request = PeriodicWorkRequestBuilder<DailyAggregationWorker>(12, TimeUnit.HOURS)
                 .setInitialDelay(computeDelayUntil3Am(), TimeUnit.MILLISECONDS)
                 .build()
 
             workManager.enqueueUniquePeriodicWork(
                 WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         }

@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
-data class HourSeries(val label: String, val values: LongArray, val color: Color)
+data class HourSeries(val label: String, val values: LongArray, val color: Color, val symbol: String? = null)
 
 private fun ringHit(point: Offset, size: Size, slices: List<HourSeries>, total: Long, reveal: Float): HourSeries? {
     val stroke = size.minDimension * .105f
@@ -107,7 +107,8 @@ fun UsageGraph(data: Report, weekly: Boolean) {
     }
     if (appearance.graph == MainGraph.Ring) {
         val slices = groups.map { (id, apps) ->
-            HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }), seriesColor(id))
+            HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }),
+                seriesColor(id), data.settings.icons[id])
         }
         val reveal = remember(data) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
         LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 360)) }
@@ -135,7 +136,8 @@ fun UsageGraph(data: Report, weekly: Boolean) {
             Column(Modifier.weight(1.25f)) {
                 slices.forEach { group ->
                     Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
+                        if (group.symbol != null) CategoryIcon(group.symbol, Modifier.size(20.dp), group.color)
+                        else Box(Modifier.size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
                         Text(group.label, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium)
                         Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
                     }
@@ -168,7 +170,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         result
     }
     val series = values.map { (id, bins) ->
-        HourSeries(names[id] ?: "Other", bins, seriesColor(id))
+        HourSeries(names[id] ?: "Other", bins, seriesColor(id), data.settings.icons[id])
     }
     val totals = remember(values) { LongArray(labels.size) { i -> values.values.sumOf { it[i] } } }
     val live = !weekly && day?.live == true
@@ -223,7 +225,8 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
             }
         if (appearance.graph == MainGraph.Ribbon) {
             for (group in series) {
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (group.symbol != null) CategoryIcon(group.symbol, Modifier.padding(end = 8.dp).size(20.dp), group.color)
                     Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                     Text(if (hour in missing) "Missing" else formatDuration(group.values[hour]), style = MaterialTheme.typography.labelLarge)
                 }
@@ -319,7 +322,8 @@ fun RankedApp(app: DailyUsageStat, total: Long, extra: String? = null,
 
 @Composable
 fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, color: Color, period: String,
-    extra: String?, pkg: String? = null, expanded: Boolean = false, consumed: Long = used, open: () -> Unit) {
+    extra: String?, pkg: String? = null, expanded: Boolean = false, consumed: Long = used,
+    symbol: String? = null, open: () -> Unit) {
     val cap = limit?.takeIf { it > 0 }?.times(60_000L)
     val appearance = LocalAppearance.current
     val ratio = consumed.toFloat() / (cap ?: total).coerceAtLeast(1)
@@ -333,7 +337,7 @@ fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, c
         .padding(vertical = if (appearance.density == DensityMode.Compact) 10.dp else 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (pkg != null) InstalledIcon(pkg)
-            else Box(Modifier.size(12.dp).background(color, RoundedCornerShape(4.dp)))
+            else CategoryIcon(symbol, Modifier.size(36.dp), color)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth()) {

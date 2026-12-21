@@ -56,7 +56,12 @@ private fun BlockNotice(intent: Intent, home: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp, androidx.compose.ui.Alignment.CenterVertically)
         ) {
             Text(intent.getStringExtra("label").orEmpty(), style = MaterialTheme.typography.displaySmall)
-            Text(intent.getStringExtra("reason").orEmpty(), style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                intent.getStringExtra("categoryIcon")?.let {
+                    com.scaevo.ui.components.CategoryIcon(it, Modifier.padding(end = 8.dp), accent)
+                }
+                Text(intent.getStringExtra("reason").orEmpty(), style = MaterialTheme.typography.titleLarge)
+            }
             if (until > 0) {
                 val date = Date(until)
                 val day = DateFormat.getMediumDateFormat(context).format(date)

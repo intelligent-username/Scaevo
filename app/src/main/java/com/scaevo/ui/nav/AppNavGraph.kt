@@ -4,6 +4,10 @@ import androidx.compose.runtime.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -77,7 +81,20 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     }
     var refreshRevision by remember { mutableIntStateOf(0) }
     val root = route in routes
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val swipe = if (!root) Modifier else Modifier.pointerInput(route, rtl) {
+        var distance = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { distance = 0f },
+            onDragEnd = {
+                if (kotlin.math.abs(distance) >= maxOf(48.dp.toPx(), size.width * .16f)) {
+                    val step = if ((distance < 0f) != rtl) 1 else -1
+                    routes.getOrNull(selected + step)?.let(::jump)
+                }
+            }
+        ) { _, dx -> distance += dx }
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().then(swipe)) {
     if (root) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         MorphingTitle(listOf("Home", "Reports", "Budgets", "Focus")[selected], Modifier.weight(1f))

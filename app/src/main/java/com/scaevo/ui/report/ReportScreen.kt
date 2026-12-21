@@ -3,10 +3,8 @@ package com.scaevo.ui.report
 import android.app.DatePickerDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -17,6 +15,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -27,11 +28,12 @@ import com.scaevo.ui.theme.seriesColor
 import com.scaevo.data.settings.weekStart
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scaevo.ui.components.RankedApp
+import com.scaevo.ui.components.CategoryIcon
+import com.scaevo.ui.components.InstalledIcon
 import com.scaevo.ui.components.UsageMeter
 import com.scaevo.ui.utils.formatDuration
 import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
@@ -136,8 +138,15 @@ fun ReportScreen(
                         Spacer(Modifier.height(16.dp))
                     }
                     val single = data.days.singleOrNull()
-                    item { InsightPanel(data, range, pkg) }
-                    if (data.days.size in 1..7 && known > 0) item {
+                    val matched = (data.insights?.comparedDays ?: 0) > 0
+                    val showTimeline = data.days.size in 1..7 && known > 0
+                    if (matched) item { ComparisonChart(data, range) }
+                    else if (showTimeline) item {
+                        UsageGraph(data, period == Period.Week || data.days.size > 1)
+                    }
+                    item { InsightPanel(data, pkg) }
+                    if (matched && showTimeline) item {
+                        Text("Usage over time", style = MaterialTheme.typography.titleLarge)
                         UsageGraph(data, period == Period.Week || data.days.size > 1)
                     }
                     if (pkg == null && data.apps.isNotEmpty()) {
@@ -155,7 +164,7 @@ fun ReportScreen(
                                 val actual = members.sumOf { it.totalForegroundMs }
                                 UsageMeter(data.settings.names[id] ?: "Other", actual, members.sumOf { it.launchCount },
                                     data.total, limit, color, periodLabel, if (used != actual) "Includes former members in budget" else null,
-                                    expanded = expanded, consumed = used) { expanded = !expanded }
+                                    expanded = expanded, consumed = used, symbol = data.settings.icons[id]) { expanded = !expanded }
                                 androidx.compose.animation.AnimatedVisibility(expanded) {
                                     Column(Modifier.padding(start = 20.dp)) {
                                         members.forEach { app ->
@@ -196,67 +205,115 @@ fun ReportScreen(
 }
 
 @Composable
-private fun InsightPanel(data: Report, range: ReportRange, pkg: String?) {
+private fun InsightPanel(data: Report, pkg: String?) {
     val insights = data.insights ?: return
     val colors = MaterialTheme.colorScheme
-    val prior = range.shift(-1)
     val days = insights.comparedDays
-    val names = remember(data) { data.settings.names }
+    val names = data.settings.names
     val grouped = remember(data) {
-        insights.deltas.entries.groupBy { data.policy.categories[it.key].orEmpty() }
+        if (names.isEmpty()) emptyMap()
+        else insights.deltas.entries.groupBy { entry ->
+            data.policy.categories[entry.key]?.takeIf { it in names }.orEmpty()
+        }
             .mapValues { (_, records) -> records.sumOf { it.value } }
     }
     fun delta(ms: Long) = when {
         ms == 0L -> "No change"
         else -> "${formatDuration(abs(ms))} ${if (ms > 0) "more" else "less"}"
     }
-    Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp),
+    Surface(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = colors.surfaceVariant) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("What changed", style = MaterialTheme.typography.titleLarge)
-            if (days == 0) Text("Not enough matching dates to compare", color = colors.onSurfaceVariant)
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("What changed", style = MaterialTheme.typography.titleMedium)
+            if (days == 0) Text("No matching dates yet. Comparisons need records for both periods.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             else {
-                Text(delta(insights.deltas.values.sum()), color = colors.primary, style = MaterialTheme.typography.headlineSmall)
-                Text("$days matched dates vs ${prior.start} – ${prior.end}" +
-                    if (data.days.any { it.live }) " · Today uses completed hours only" else "",
-                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text(delta(insights.deltas.values.sum()), color = colors.primary,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"))
+                if (days < data.days.size || insights.matchedCutoff != null)
+                    Text("Only matching dates and completed hours count toward this change.",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (pkg == null) {
-                    if (names.isNotEmpty()) grouped.entries.filter { it.value != 0L }.sortedByDescending { abs(it.value) }.take(3).forEach {
-                        Text("${names[it.key] ?: "Other"} · ${delta(it.value)}", color = seriesColor(it.key))
+                    val groups = grouped.entries.filter { it.value != 0L }.sortedByDescending { abs(it.value) }.take(3)
+                    if (groups.isNotEmpty()) InsightHeading("By current category")
+                    groups.forEach {
+                        InsightRow(names[it.key] ?: "Other", delta(it.value)) {
+                            CategoryIcon(data.settings.icons[it.key], Modifier.size(24.dp), seriesColor(it.key))
+                        }
                     }
-                    insights.deltas.entries.filter { it.value != 0L }.sortedByDescending { abs(it.value) }.take(3).forEach {
-                        Text("${data.appLabels[it.key] ?: it.key} · ${delta(it.value)}")
+                    val apps = insights.deltas.entries.filter { it.value != 0L }.sortedByDescending { abs(it.value) }.take(3)
+                    if (apps.isNotEmpty()) InsightHeading("Biggest app changes")
+                    apps.forEach {
+                        InsightRow(data.appLabels[it.key] ?: it.key, delta(it.value), app = true) {
+                            InstalledIcon(it.key, 28.dp)
+                        }
                     }
-                    if (names.isNotEmpty()) Text("Based on current categories", style = MaterialTheme.typography.bodySmall)
                 }
             }
-            insights.peak?.let {
-                Text("Peak hour %02d:00".format(it), style = MaterialTheme.typography.titleMedium)
-                Text("${formatDuration(insights.nightMs)} between 22:00 and 06:00 · ${insights.hourlyDays} complete days")
+            val mostOpened = remember(data, pkg) {
+                data.apps.maxByOrNull { it.launchCount }?.takeIf { pkg == null && it.launchCount > 0 }
+            }
+            if (insights.peak != null || insights.weekdayMeans.size > 1 || mostOpened != null) InsightHeading("Usage patterns")
+            insights.peak?.let { hour ->
+                InsightRow("Peak hour", "%02d:00–%02d:00".format(hour, (hour + 1) % 24))
+                InsightRow("22:00–06:00", formatDuration(insights.nightMs))
+                Text(if (insights.hourlyDays == 1) "Based on one full day of hourly records."
+                    else "Based on ${insights.hourlyDays} full days of hourly records.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             insights.weekdayMeans.maxByOrNull { it.value }?.takeIf { insights.weekdayMeans.size > 1 }?.let {
                 val name = java.time.DayOfWeek.of(it.key).getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault())
-                Text("Highest daily average: $name · ${formatDuration(it.value.toLong())}")
+                InsightRow("Highest average · $name", formatDuration(it.value.toLong()))
             }
             if (pkg == null) {
-                data.apps.maxByOrNull { it.launchCount }?.takeIf { it.launchCount > 0 }?.let {
-                    Text("Most opened: ${it.appLabel} · ${it.launchCount} opens")
+                mostOpened?.let {
+                    Text("Most opened", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    InsightRow(it.appLabel, "${it.launchCount} opens", app = true) { InstalledIcon(it.packageName, 28.dp) }
                 }
                 val scored = data.outcomes.values.filter { it.isNotEmpty() }
                 fun within(v: com.scaevo.blocking.BudgetOutcome) = v.consumedMs <= v.limitMinutes * 60_000L
-                Text("Budget consistency", style = MaterialTheme.typography.titleMedium)
-                if (scored.isEmpty()) Text("No complete days with verified limits yet")
+                InsightHeading("Budget consistency")
+                if (scored.isEmpty()) Text("No complete days with verified limits yet.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 else {
-                    Text("${scored.count { it.all(::within) }} of ${scored.size} recorded days within all limits")
-                    scored.flatten().groupBy { it.target }.values.sortedByDescending { it.count { v -> !within(v) } }.take(3).forEach {
-                        Text("${it.last().label} · ${it.count(::within)}/${it.size} within limit")
+                    InsightRow("Within all limits", "${scored.count { it.all(::within) }} of ${scored.size} days")
+                    scored.flatten().groupBy { it.target }.values.sortedByDescending { it.count { v -> !within(v) } }.take(3).forEach { records ->
+                        val target = records.last().target
+                        val app = !target.startsWith("@")
+                        InsightRow(records.last().label, "${records.count(::within)} of ${records.size} days", app) {
+                            if (app) InstalledIcon(target, 28.dp)
+                            else CategoryIcon(data.settings.icons[target], Modifier.size(24.dp), seriesColor(target))
+                        }
                     }
                 }
                 if (data.bank.isNotEmpty()) {
-                    Text("Focus and Relax · ${data.bank.size} recorded days", style = MaterialTheme.typography.titleMedium)
-                    Text("${formatDuration(data.bank.values.sumOf { it.focusMs })} focused · ${formatDuration(data.bank.values.sumOf { it.relaxMs })} spent")
+                    InsightHeading("Focus and Relax")
+                    InsightRow("Focused", formatDuration(data.bank.values.sumOf { it.focusMs }))
+                    InsightRow("Relax spent", formatDuration(data.bank.values.sumOf { it.relaxMs }))
+                    Text("${data.bank.size} recorded days", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InsightHeading(title: String) {
+    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    Text(title, style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+private fun InsightRow(label: String, value: String, app: Boolean = false, icon: (@Composable () -> Unit)? = null) {
+    val hidden = app && !LocalAppearance.current.showAppNames
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+        if (hidden) contentDescription = "$label, $value"
+    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        icon?.invoke()
+        if (hidden) Spacer(Modifier.weight(1f))
+        else Text(label, Modifier.weight(1.2f), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, Modifier.weight(1f), textAlign = TextAlign.End,
+            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
     }
 }

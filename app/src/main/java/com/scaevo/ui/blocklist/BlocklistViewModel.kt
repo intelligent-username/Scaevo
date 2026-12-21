@@ -70,15 +70,13 @@ class BlocklistViewModel @Inject constructor(
         }
         apps.value = installed.associate { it.pkg to it.label }
         suggestions.value = installed.mapNotNull { (pkg, _, category) ->
+            // Scaevo is seeded once. Never undo a manual unassignment via suggestions.
+            if (pkg == context.packageName) return@mapNotNull null
             val title = suggestedCategory(pkg) ?: when (category) {
                 ApplicationInfo.CATEGORY_GAME -> "Games"
                 ApplicationInfo.CATEGORY_SOCIAL -> "Social"
-                ApplicationInfo.CATEGORY_VIDEO -> "Video"
-                ApplicationInfo.CATEGORY_AUDIO -> "Audio"
-                ApplicationInfo.CATEGORY_NEWS -> "News"
+                ApplicationInfo.CATEGORY_VIDEO, ApplicationInfo.CATEGORY_AUDIO -> "Entertainment"
                 ApplicationInfo.CATEGORY_PRODUCTIVITY -> "Productivity"
-                ApplicationInfo.CATEGORY_MAPS -> "Maps"
-                ApplicationInfo.CATEGORY_IMAGE -> "Photos"
                 else -> null
             }
             title?.let { pkg to it }

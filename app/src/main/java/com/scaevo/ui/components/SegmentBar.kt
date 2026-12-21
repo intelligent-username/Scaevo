@@ -48,7 +48,7 @@ fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifie
             val left = with(density) { (width * selected + (width - viewport) / 2).roundToPx() }
             if (duration == 0) scroll.scrollTo(left) else scroll.animateScrollTo(left, tween(duration))
         }
-        Box(Modifier.align(Alignment.Center).horizontalScroll(scroll)) {
+        Box(Modifier.align(Alignment.Center).horizontalScroll(scroll, enabled = width * labels.size > viewport)) {
             Box(Modifier.matchParentSize()) {
                 Box(Modifier.offset(x = position).width(width).fillMaxHeight()
                     .shadow(2.dp, inner).background(colors.surface, inner).border(1.dp, colors.primary, inner))

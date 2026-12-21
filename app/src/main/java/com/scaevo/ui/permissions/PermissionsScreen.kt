@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -32,10 +33,14 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
     var battery by remember { mutableStateOf(false) }
     var alerts by remember { mutableStateOf(false) }
     var requested by remember { mutableStateOf(false) }
+    var openedUsage by rememberSaveable { mutableStateOf(false) }
+    var offerRecovery by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { alerts = it }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         usage = usageStatsHelper.hasUsagePermission()
+        if (usage || openedUsage) offerRecovery = !usage && Build.VERSION.SDK_INT >= 33
+        openedUsage = false
         service = isAccessibilityServiceEnabled(context)
         battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
         alerts = context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
@@ -49,8 +54,20 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Set up Scaevo", style = MaterialTheme.typography.displaySmall)
         Text("Enable usage and accessibility access to continue. Scaevo processes activity on this phone.")
+        if (offerRecovery && !usage) {
+            Text("Usage access still off?", style = MaterialTheme.typography.titleMedium)
+            Text("If Android restricted this setting, open Scaevo’s App info. Tap More (⋮) → Allow restricted settings, confirm, then return here and retry usage access.")
+            FilledTonalButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)) }) {
+                Text("Restricted settings · App info")
+            }
+        }
         Access("Usage access", "Choose Scaevo and allow usage access to measure time in each app.", usage) {
+            openedUsage = true
             open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, app), Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            if (error) {
+                openedUsage = false
+                offerRecovery = Build.VERSION.SDK_INT >= 33
+            }
         }
         Access("Accessibility", "Turn on Scaevo to detect blocked apps and return to Home. If Android shows a list, choose Installed apps, then Scaevo.", service) {
             val component = ComponentName(context, AppBlockingAccessibilityService::class.java).flattenToString()
@@ -60,7 +77,7 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     .putExtra(":settings:fragment_args_key", component))
         }
-        if (!service) {
+        if (!service && !offerRecovery) {
             Text("Restricted setting?", style = MaterialTheme.typography.titleMedium)
             Text("In App info, tap More → Allow restricted settings if available. Confirm on your phone, then return here to enable accessibility.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

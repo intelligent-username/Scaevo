@@ -51,9 +51,7 @@ class UsageRangeReader @Inject constructor(
                 val summary = summaries[key]
                 val live = date == today
                 val recent = live || (summary == null && date >= today.minusDays(7) && rows[key].isNullOrEmpty())
-                val snapshot = if (recent) usage.readDay(date)?.takeIf {
-                    live || it.snapshot.hasEvents
-                } else null
+                val snapshot = if (recent) usage.readDay(date)?.takeIf { it.snapshot.hasEvents } else null
                 val apps = (snapshot?.apps ?: rows[key].orEmpty()).filter {
                     it.packageName !in excluded && (pkg == null || it.packageName == pkg)
                 }

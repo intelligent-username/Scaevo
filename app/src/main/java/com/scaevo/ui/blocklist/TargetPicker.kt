@@ -28,28 +28,55 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.scaevo.ui.components.InstalledIcon
+import com.scaevo.ui.components.CategoryIcon
 import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.seriesColor
+
+internal const val EditorNameWeight = 1.35f
 
 @Composable
 internal fun TargetPicker(
     categories: Map<String, String>, apps: Map<String, String>, selected: Set<String>,
-    single: Boolean, onChange: (Set<String>) -> Unit
+    single: Boolean, icons: Map<String, String>, filterSelection: Boolean = false,
+    hint: String? = null, onChange: (Set<String>) -> Unit
 ) {
     var search by rememberSaveable { mutableStateOf("") }
+    var onlySelected by rememberSaveable(filterSelection) { mutableStateOf(filterSelection) }
+    val visible = selected.takeIf { onlySelected }
     val matches: (Map.Entry<String, String>) -> Boolean = {
-        it.key.contains(search, true) || it.value.contains(search, true)
+        (visible == null || it.key in visible) &&
+            (it.key.contains(search.trim(), true) || it.value.contains(search.trim(), true))
     }
-    val groups = remember(categories, search) { categories.entries.filter(matches).sortedBy { it.value.lowercase() } }
-    val applications = remember(apps, search) { apps.entries.filter(matches) }
+    val groups = remember(categories, search, visible) { categories.entries.filter(matches).sortedBy { it.value.lowercase() } }
+    val applications = remember(apps, search, visible) { apps.entries.filter(matches) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), label = { Text("Search targets") })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(search, { search = it }, Modifier.weight(EditorNameWeight),
+                singleLine = true, label = { Text("Search targets", style = MaterialTheme.typography.bodySmall) })
+            if (filterSelection) Row(Modifier.weight(1f).heightIn(min = 48.dp)
+                .toggleable(onlySelected, role = Role.Checkbox) { onlySelected = it },
+                verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(onlySelected, null)
+                Text("Only show selected", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (groups.isEmpty() && applications.isEmpty()) {
+            Text(if (onlySelected && selected.isEmpty()) "Nothing selected yet" else "No matching targets")
+            if (onlySelected) TextButton(onClick = { onlySelected = false }) {
+                Text(if (search.isBlank()) "Show all" else "Search all targets")
+            }
+            return@Column
+        }
         LazyVerticalGrid(GridCells.Adaptive(84.dp), Modifier.heightIn(max = 340.dp),
             contentPadding = PaddingValues(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (groups.isNotEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Text("Categories", style = MaterialTheme.typography.titleSmall)
             }
             items(groups, key = { it.key }) { entry ->
-                TargetCell(entry.key, entry.value, entry.key in selected, true) {
+                TargetCell(entry.key, entry.value, entry.key in selected, icons[entry.key] ?: "Folder") {
                     onChange(if (single) setOf(entry.key) else selected.toggle(entry.key))
                 }
             }
@@ -57,11 +84,10 @@ internal fun TargetPicker(
                 Text("Apps", style = MaterialTheme.typography.titleSmall)
             }
             items(applications, key = { it.key }) { entry ->
-                TargetCell(entry.key, entry.value, entry.key in selected, false) {
+                TargetCell(entry.key, entry.value, entry.key in selected, null) {
                     onChange(if (single) setOf(entry.key) else selected.toggle(entry.key))
                 }
             }
-            if (groups.isEmpty() && applications.isEmpty()) item { Text("No matches") }
         }
     }
 }
@@ -69,7 +95,7 @@ internal fun TargetPicker(
 private fun Set<String>.toggle(id: String): Set<String> = if (id in this) this - id else this + id
 
 @Composable
-private fun TargetCell(id: String, label: String, selected: Boolean, category: Boolean, click: () -> Unit) {
+private fun TargetCell(id: String, label: String, selected: Boolean, symbol: String?, click: () -> Unit) {
     val paint = remember { Paint().apply {
         colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
     } }
@@ -81,18 +107,17 @@ private fun TargetCell(id: String, label: String, selected: Boolean, category: B
         .semantics { contentDescription = label }
         .toggleable(selected, role = Role.Checkbox) { click() }.padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        if (category) Text("▣", Modifier.clearAndSetSemantics {},
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.headlineMedium) else {
-            Box((if (selected) Modifier else Modifier.drawWithContent {
+        Box((if (selected) Modifier else Modifier.drawWithContent {
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset.Zero, size), paint)
                     drawContent()
                     canvas.restore()
                 }
-            }).clearAndSetSemantics {}) { InstalledIcon(id) }
+            }).clearAndSetSemantics {}) {
+            if (symbol != null) CategoryIcon(symbol, Modifier.size(40.dp), seriesColor(id))
+            else InstalledIcon(id)
         }
-        if (category || LocalAppearance.current.showAppNames) Text(label, Modifier.padding(vertical = 6.dp).clearAndSetSemantics {},
+        if (symbol != null || LocalAppearance.current.showAppNames) Text(label, Modifier.padding(vertical = 6.dp).clearAndSetSemantics {},
             textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

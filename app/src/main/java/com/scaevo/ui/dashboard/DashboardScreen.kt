@@ -148,7 +148,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                 var expanded by rememberSaveable(id) { mutableStateOf(false) }
                 UsageMeter(label, actual, members.sumOf { it.launchCount }, report.total, limit, color, period,
                     if (offset > 0) "Budget includes ${formatDuration(offset)} from former members" else null,
-                    expanded = expanded || query.isNotEmpty(), consumed = actual + offset) {
+                    expanded = expanded || query.isNotEmpty(), consumed = actual + offset, symbol = settings.icons[id]) {
                     if (query.isNotEmpty()) { search = ""; expanded = false } else expanded = !expanded
                 }
                 AnimatedVisibility(visible = expanded || query.isNotEmpty()) {

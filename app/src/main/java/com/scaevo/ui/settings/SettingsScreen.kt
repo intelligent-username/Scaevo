@@ -182,6 +182,9 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val target = key.substringAfter(':', "")
                     val label = settings.names[target] ?: settings.presets[target]?.name ?: target
+                    settings.icons[target]?.let {
+                        com.scaevo.ui.components.CategoryIcon(it, Modifier.padding(end = 8.dp), com.scaevo.ui.theme.seriesColor(target))
+                    }
                     val value = when (key.substringBefore(':')) {
                         "delay" -> "${pending.value ?: "0"} days"
                         "limit" -> pending.value?.let { "$it min" } ?: "Remove limit"
