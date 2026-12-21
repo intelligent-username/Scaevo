@@ -40,7 +40,8 @@ import kotlin.math.abs
 @Composable
 fun ReportScreen(
     viewModel: ReportViewModel, initial: ReportRange, pkg: String?,
-    back: () -> Unit, drill: (ReportRange, String?) -> Unit
+    back: () -> Unit, drill: (ReportRange, String?) -> Unit, nested: Boolean = pkg != null,
+    showRootTitle: Boolean = true
 ) {
     val context = LocalContext.current
     val weekStart = LocalAppearance.current.weekStart
@@ -86,9 +87,9 @@ fun ReportScreen(
     }
     val colors = MaterialTheme.colorScheme
     Scaffold(topBar = {
-        TopAppBar(title = { Text(report?.apps?.firstOrNull()?.appLabel?.takeIf { pkg != null }
+        if (nested || showRootTitle) TopAppBar(title = { Text(report?.apps?.firstOrNull()?.appLabel?.takeIf { pkg != null }
             ?: pkg ?: "Reports", maxLines = 1) }, navigationIcon = {
-            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            if (nested) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         })
     }) { inset ->
         androidx.compose.runtime.key(range) {

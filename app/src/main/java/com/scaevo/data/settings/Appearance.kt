@@ -5,6 +5,18 @@ import java.time.DayOfWeek
 enum class Palette { Ocean, Graphite, SeaGlass, Citrus, Coral, Iris }
 enum class MainGraph { Bars, Ring, Ribbon }
 enum class DensityMode { Spacious, Compact }
+enum class AppearanceMode { System, Light, Dark }
+
+fun appearanceMode(raw: String?, legacyDark: Boolean?): AppearanceMode =
+    AppearanceMode.entries.firstOrNull { it.name == raw }
+        ?: legacyDark?.let { if (it) AppearanceMode.Dark else AppearanceMode.Light }
+        ?: AppearanceMode.System
+
+fun AppearanceMode.isDark(systemDark: Boolean): Boolean = when (this) {
+    AppearanceMode.System -> systemDark
+    AppearanceMode.Light -> false
+    AppearanceMode.Dark -> true
+}
 
 data class Appearance(
     val palette: Palette = Palette.Ocean,
@@ -12,7 +24,9 @@ data class Appearance(
     val density: DensityMode = DensityMode.Spacious,
     val reducedMotion: Boolean = false,
     val weeklyLaunch: Boolean = false,
-    val mondayStart: Boolean = false
+    val mondayStart: Boolean = false,
+    val mode: AppearanceMode = AppearanceMode.System,
+    val showAppNames: Boolean = true
 )
 
 val Appearance.weekStart: DayOfWeek

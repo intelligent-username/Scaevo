@@ -2,8 +2,15 @@ package com.scaevo.ui.blocklist
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -15,8 +22,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.scaevo.ui.components.InstalledIcon
+import com.scaevo.ui.theme.LocalAppearance
 
 @Composable
 internal fun TargetPicker(
@@ -58,13 +70,29 @@ private fun Set<String>.toggle(id: String): Set<String> = if (id in this) this -
 
 @Composable
 private fun TargetCell(id: String, label: String, selected: Boolean, category: Boolean, click: () -> Unit) {
-    Column(Modifier.fillMaxWidth().heightIn(min = 96.dp)
+    val paint = remember { Paint().apply {
+        colorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    } }
+    val cellHeight = 72.dp + 40.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    Column(Modifier.fillMaxWidth().height(cellHeight)
         .padding(2.dp).clip(RoundedCornerShape(14.dp))
         .background(MaterialTheme.colorScheme.primary.copy(alpha = if (selected) .15f else 0f))
+        .border(if (selected) 2.dp else 0.dp, if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(14.dp))
+        .semantics { contentDescription = label }
         .toggleable(selected, role = Role.Checkbox) { click() }.padding(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        if (category) Text("▣", style = MaterialTheme.typography.headlineMedium) else InstalledIcon(id)
-        Text(label, Modifier.padding(vertical = 6.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-        Checkbox(selected, onCheckedChange = null)
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        if (category) Text("▣", Modifier.clearAndSetSemantics {},
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.headlineMedium) else {
+            Box((if (selected) Modifier else Modifier.drawWithContent {
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset.Zero, size), paint)
+                    drawContent()
+                    canvas.restore()
+                }
+            }).clearAndSetSemantics {}) { InstalledIcon(id) }
+        }
+        if (category || LocalAppearance.current.showAppNames) Text(label, Modifier.padding(vertical = 6.dp).clearAndSetSemantics {},
+            textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

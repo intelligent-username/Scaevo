@@ -70,8 +70,7 @@ internal fun RuleEditor(
     val valid = when {
         focus -> title.isNotBlank() && validMinutes && selected.isNotEmpty()
         window -> days.isNotEmpty() && selected.isNotEmpty()
-        category -> title.isNotBlank()
-        members -> true
+        category || members -> title.trim().isNotEmpty() && title.trim().length <= 60
         else -> mode != "Daily" || validMinutes
     }
     val heading = when {
@@ -86,8 +85,9 @@ internal fun RuleEditor(
         title = { Text(heading) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (category || focus) {
+                if (category || members || focus) {
                     OutlinedTextField(title, { title = it.take(60) }, singleLine = true, label = { Text("Name") },
+                        isError = (category || members) && title.trim().isEmpty(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
                 }
                 if (members) {
@@ -144,7 +144,10 @@ internal fun RuleEditor(
                 val key = id.ifBlank { (if (category) "@" else "") + UUID.randomUUID() }
                 val edits = mutableMapOf<String, String?>()
                 when {
-                    members -> memberEdits(id, apps, policy.categories, memberSelection.toSet()).let(edits::putAll)
+                    members -> {
+                        memberEdits(id, apps, policy.categories, memberSelection.toSet()).let(edits::putAll)
+                        if (title.trim() != settings.names[id]) edits["name:$id"] = displayName(title)
+                    }
                     category -> edits["name:$key"] = displayName(title)
                     focus -> edits["preset:$key"] = FocusPreset(displayName(title), minutes.toInt(), selected.toSet()).encode()
                     window -> edits["window:$key"] = WindowRule(selected.first(), days.toSet(), start, end).encode()

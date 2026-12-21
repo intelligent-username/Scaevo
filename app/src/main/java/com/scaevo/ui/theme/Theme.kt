@@ -28,6 +28,9 @@ private fun tokens(palette: Palette, dark: Boolean): Tokens = when (palette) {
     Palette.Iris -> if (dark) Tokens(0xFF20182E, 0xFF37294D, 0xFFFBF3FF, 0xFFDCC8EA, 0xFFD5A5FF, listOf(0xFFD49BFF, 0xFF78C7FF, 0xFFFF9AB4, 0xFF63E3C6, 0xFFFFD16A)) else Tokens(0xFFF9F1FF, 0xFFEDDEF8, 0xFF2E203C, 0xFF64516F, 0xFF71359C, listOf(0xFF8B35A6, 0xFF1263A9, 0xFFAD315E, 0xFF00735E, 0xFF805700))
 }
 
+fun seriesColors(palette: Palette, dark: Boolean): List<Color> =
+    tokens(palette, dark).series.map { Color(it) }
+
 fun oceanScheme(palette: Palette, dark: Boolean): ColorScheme {
     val t = tokens(palette, dark)
     val base = if (dark) darkColorScheme() else lightColorScheme()

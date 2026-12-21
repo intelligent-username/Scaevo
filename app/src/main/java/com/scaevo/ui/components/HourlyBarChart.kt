@@ -1,14 +1,11 @@
 package com.scaevo.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -18,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.*
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -37,14 +35,60 @@ import androidx.core.graphics.drawable.toBitmap
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import com.scaevo.data.db.entity.DailyUsageStat
 import com.scaevo.ui.utils.formatDuration
 import kotlin.math.roundToInt
+import kotlin.math.atan2
+import kotlin.math.sqrt
 
 data class HourSeries(val label: String, val values: LongArray, val color: Color)
+
+private fun ringHit(point: Offset, size: Size, slices: List<HourSeries>, total: Long, reveal: Float): HourSeries? {
+    val stroke = size.minDimension * .105f
+    val dx = point.x - size.width / 2
+    val dy = point.y - size.height / 2
+    val radius = size.minDimension / 2 - stroke
+    if (kotlin.math.abs(sqrt(dx * dx + dy * dy) - radius) > stroke / 2 || total <= 0) return null
+    val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 450f) % 360f
+    var start = 0f
+    for (slice in slices) {
+        val sweep = 360f * slice.values[0] / total
+        val painted = (sweep - minOf(1.8f, sweep * .1f)) * reveal
+        if (angle >= start && angle < start + painted) return slice
+        start += sweep * reveal
+    }
+    return null
+}
+
+private fun chartHit(point: Offset, size: Size, first: Int, last: Int, missing: Set<Int>,
+    inset: Float, ribbon: Boolean, hours: LongArray, peak: Long, reveal: Float): Int? {
+    if (size.width <= 0f || point.x < 0 || point.x >= size.width || point.y < inset || point.y >= size.height - inset) return null
+    val step = size.width / (last - first + 1)
+    val slot = (point.x / step).toInt().coerceIn(0, last - first)
+    val index = first + slot
+    if (index in missing) return null
+    val x = point.x - slot * step
+    if (ribbon) return index.takeIf { x >= 1f && x < step - 1f }
+    val right = if (hours[index] == 0L) .82f else .9f
+    if (x < step * .1f || x >= step * right) return null
+    val height = size.height - 2 * inset
+    val bar = (height * hours[index] / peak.coerceAtLeast(1L) * reveal).coerceAtLeast(inset / 4)
+    return index.takeIf { point.y >= inset + height - bar }
+}
+
+private fun chartDetails(index: Int, labels: List<String>, weekly: Boolean, hours: LongArray,
+    series: List<HourSeries>, selected: HourSeries?): String {
+    val title = labels[index] + if (weekly) "" else ":00"
+    val groups = if (selected == null) series.filter { it.values[index] > 0 }
+        .sortedByDescending { it.values[index] } else listOf(selected)
+    val details = groups.take(3).map {
+        "${formatDuration(it.values[index])} · ${it.label}"
+    }.toMutableList()
+    if (groups.size > 3) details += "${groups.size - 3} more: ${formatDuration(groups.drop(3).sumOf { it.values[index] })}"
+    return (listOf("$title · ${formatDuration(hours[index])}") + details).joinToString("\n")
+}
 
 @Composable
 fun UsageGraph(data: Report, weekly: Boolean) {
@@ -68,7 +112,15 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         val reveal = remember(data) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
         LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 360)) }
         Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.weight(1f).aspectRatio(1f)) {
+            ChartTouchArea(data, Modifier.weight(1f).aspectRatio(1f), hit = { point, size ->
+                ringHit(point, size, slices, data.total, reveal.value)?.let {
+                    "${it.label}\n${formatDuration(it.values[0])} · ${(100.0 * it.values[0] / data.total).roundToInt()}%"
+                }
+            }) { touch -> Canvas(touch.semantics {
+                contentDescription = "Usage by category. " + slices.joinToString(". ") {
+                    "${it.label}: ${formatDuration(it.values[0])}, ${(100.0 * it.values[0] / data.total).roundToInt()}%"
+                }
+            }) {
                 val stroke = size.minDimension * .105f
                 val inset = Offset(stroke, stroke)
                 val bounds = Size(size.width - 2 * stroke, size.height - 2 * stroke)
@@ -79,7 +131,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                         false, inset, bounds, style = Stroke(stroke))
                     start += angle * reveal.value
                 }
-            }
+            } }
             Column(Modifier.weight(1.25f)) {
                 slices.forEach { group ->
                     Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -120,9 +172,15 @@ fun UsageGraph(data: Report, weekly: Boolean) {
     }
     val totals = remember(values) { LongArray(labels.size) { i -> values.values.sumOf { it[i] } } }
     val live = !weekly && day?.live == true
-    val last = if (live) LocalTime.now().hour else labels.lastIndex
-    val first = if (live) totals.indexOfFirst { it > 0 }.coerceIn(0, last) else 0
-    HourlyBarChart(totals, last, series, first, labels, weekly,
+    val last = if (live) LocalTime.now().hour.coerceAtMost(labels.lastIndex) else labels.lastIndex
+    var fullDay by remember(data, weekly) { mutableStateOf(false) }
+    val window = if (weekly) 0..last else hourWindow(totals, last, fullDay)
+    if (!weekly && (window.first > 0 || window.last < last || fullDay)) {
+        TextButton(onClick = { fullDay = !fullDay }) {
+            Text(if (fullDay) "Smart hours" else "Full day")
+        }
+    }
+    HourlyBarChart(totals, window.last, series, window.first, labels, weekly,
         if (weekly) data.days.indices.filter { data.days[it].unlocks == null }.toSet() else emptySet())
 }
 
@@ -133,7 +191,7 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
     val appearance = LocalAppearance.current
     val count = last - first + 1
     val peak = (first..last).maxBy { hours[it] }
-    var hour by remember(hours, last) { mutableIntStateOf(peak) }
+    var hour by remember(hours, first, last) { mutableIntStateOf(peak) }
     val reveal = remember(hours) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
     LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 320)) }
     val unit = if (weekly) "day" else "hour"
@@ -163,19 +221,24 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
                 progressBarRangeInfo = ProgressBarRangeInfo(hour.toFloat(), first.toFloat()..last.toFloat(), (count - 2).coerceAtLeast(0))
                 setProgress { hour = it.roundToInt().coerceIn(first, last); true }
             }
-            .pointerInput(hours, first, last) { detectTapGestures { hour = first + (it.x * count / size.width).toInt().coerceIn(0, count - 1) } }
-            .pointerInput(hours, first, last) {
-                detectHorizontalDragGestures { change, _ ->
-                    hour = first + (change.position.x * count / size.width).toInt().coerceIn(0, count - 1)
-                }
-            }
         if (appearance.graph == MainGraph.Ribbon) {
             for (group in series) {
                 Row {
                     Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                     Text(if (hour in missing) "Missing" else formatDuration(group.values[hour]), style = MaterialTheme.typography.labelLarge)
                 }
-                Canvas(strip.height(48.dp).padding(vertical = 8.dp)) {
+                val inset = with(LocalDensity.current) { 8.dp.toPx() }
+                val ribbonStrip = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "${group.label} usage by $unit"
+                    stateDescription = "$label, ${group.label} " +
+                        if (hour in missing) "Missing" else formatDuration(group.values[hour])
+                    progressBarRangeInfo = ProgressBarRangeInfo(hour.toFloat(), first.toFloat()..last.toFloat(), (count - 2).coerceAtLeast(0))
+                    setProgress { hour = it.roundToInt().coerceIn(first, last); true }
+                }
+                ChartTouchArea(listOf(hours, group, first, last, missing), ribbonStrip.height(48.dp), hit = { point, size ->
+                    val index = chartHit(point, size, first, last, missing, inset, true, hours, hours[peak], reveal.value)
+                    index?.let { chartDetails(it, labels, weekly, hours, series, group) }
+                }) { touch -> Canvas(touch.padding(vertical = 8.dp)) {
                     val step = size.width / count
                     for (i in first..last) {
                         val x = step * (i - first)
@@ -184,9 +247,14 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
                             Offset(x + 1, 0f), Size(step - 2, size.height), CornerRadius(4.dp.toPx()))
                         if (i == hour) drawRect(colors.onSurface, Offset(x, 0f), Size(step, size.height), style = Stroke(1.dp.toPx()))
                     }
-                }
+                } }
             }
-        } else Canvas(strip.height(216.dp).padding(vertical = 8.dp)) {
+        } else {
+            val inset = with(LocalDensity.current) { 8.dp.toPx() }
+            ChartTouchArea(listOf(hours, first, last, missing), strip.height(216.dp), hit = { point, size ->
+                val index = chartHit(point, size, first, last, missing, inset, false, hours, hours[peak], reveal.value)
+                index?.let { chartDetails(it, labels, weekly, hours, series, null) }
+            }) { touch -> Canvas(touch.padding(vertical = 8.dp)) {
             val step = size.width / count
             drawLine(colors.outlineVariant, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx())
             val scale = hours[peak].coerceAtLeast(1L)
@@ -214,11 +282,28 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
                 }
                 if (i == hour) drawCircle(colors.onSurface, 2.dp.toPx(), Offset(x + step * .4f, -4.dp.toPx()))
             }
+            } }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val ticks = if (count <= 7) (first..last).toList() else List(5) { first + it * (count - 1) / 4 }
+        val ticks = if (count <= 7) (first..last).toList() else List(5) { first + it * (count - 1) / 4 }
+        Layout(modifier = Modifier.fillMaxWidth(), content = {
             ticks.forEach {
-                Text(if (it in missing) "—" else labels[it], style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                Text(if (it in missing) "—" else labels[it], maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            }
+        }) { measurables, constraints ->
+            val width = constraints.maxWidth
+            val marks = measurables.map { it.measure(constraints.copy(minWidth = 0)) }
+            layout(width, marks.maxOf { it.height }) {
+                var right = -1
+                marks.forEachIndexed { i, mark ->
+                    // Match the center of the original painted slot, including after cropping.
+                    val center = (ticks[i] - first + .5f) * width / count
+                    val x = (center - mark.width / 2f).roundToInt().coerceIn(0, width - mark.width)
+                    if (x > right) {
+                        mark.place(x, 0)
+                        right = x + mark.width
+                    }
+                }
             }
         }
     }
@@ -242,7 +327,9 @@ fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, c
     val progress by animateFloatAsState(share, tween(if (appearance.reducedMotion) 0 else 260), label = "Time share")
     val colors = MaterialTheme.colorScheme
     val action = if (pkg != null) "Show usage" else if (expanded) "Hide apps" else "Show apps"
-    Column(Modifier.fillMaxWidth().clickable(onClickLabel = action, onClick = open)
+    Column(Modifier.fillMaxWidth().then(if (pkg != null && !appearance.showAppNames) {
+        Modifier.semantics { contentDescription = name }
+    } else Modifier).clickable(onClickLabel = action, onClick = open)
         .padding(vertical = if (appearance.density == DensityMode.Compact) 10.dp else 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (pkg != null) InstalledIcon(pkg)
@@ -250,7 +337,9 @@ fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, c
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
             Row(Modifier.fillMaxWidth()) {
-            Text(name, Modifier.weight(1f).alignByBaseline().padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
+            if (pkg == null || appearance.showAppNames) {
+                Text(name, Modifier.weight(1f).alignByBaseline().padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
+            } else Spacer(Modifier.weight(1f))
             if (pkg == null) Text(if (expanded) "Hide" else "Apps", Modifier.alignByBaseline().padding(end = 12.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             Text(formatDuration(used), Modifier.alignByBaseline(), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))

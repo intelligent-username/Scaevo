@@ -15,9 +15,6 @@ class UserSettingsRepository @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _darkModeEnabled = MutableStateFlow(prefs.getBoolean(KEY_DARK_MODE, true))
-    val darkModeEnabled: StateFlow<Boolean> = _darkModeEnabled.asStateFlow()
-
     private val _includeHomeScreen = MutableStateFlow(prefs.getBoolean(KEY_INCLUDE_HOME, false))
     val includeHomeScreen: StateFlow<Boolean> = _includeHomeScreen.asStateFlow()
 
@@ -27,32 +24,19 @@ class UserSettingsRepository @Inject constructor(
     private val _warningMinutes = MutableStateFlow(readWarnings(prefs))
     val warningMinutes: StateFlow<List<Int>> = _warningMinutes.asStateFlow()
 
-    private val listener =
-        android.content.SharedPreferences.OnSharedPreferenceChangeListener { sharedPreferences, key ->
-            when (key) {
-                KEY_DARK_MODE -> _darkModeEnabled.value = sharedPreferences.getBoolean(KEY_DARK_MODE, true)
-                KEY_INCLUDE_HOME -> _includeHomeScreen.value = sharedPreferences.getBoolean(KEY_INCLUDE_HOME, false)
-                KEY_PALETTE, KEY_GRAPH, KEY_DENSITY, KEY_REDUCED_MOTION, KEY_WEEKLY_LAUNCH, KEY_MONDAY_START ->
-                    _appearance.value = readAppearance(sharedPreferences)
-                KEY_WARNINGS -> _warningMinutes.value = readWarnings(sharedPreferences)
-            }
-        }
-
-    init {
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-    }
-
-    fun setDarkModeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK_MODE, enabled).apply()
-    }
-
     fun setIncludeHomeScreen(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_INCLUDE_HOME, enabled).apply()
+        _includeHomeScreen.value = enabled
     }
 
     fun readIncludeHomeScreen(): Boolean = prefs.getBoolean(KEY_INCLUDE_HOME, false)
 
-    fun setAppearance(value: Appearance) {
+    @Synchronized
+    fun setAppearance(value: Appearance) = updateAppearance { value }
+
+    @Synchronized
+    fun updateAppearance(transform: (Appearance) -> Appearance) {
+        val value = transform(_appearance.value)
         prefs.edit()
             .putString(KEY_PALETTE, value.palette.name)
             .putString(KEY_GRAPH, value.graph.name)
@@ -60,12 +44,16 @@ class UserSettingsRepository @Inject constructor(
             .putBoolean(KEY_REDUCED_MOTION, value.reducedMotion)
             .putBoolean(KEY_WEEKLY_LAUNCH, value.weeklyLaunch)
             .putBoolean(KEY_MONDAY_START, value.mondayStart)
+            .putString(KEY_MODE, value.mode.name)
+            .putBoolean(KEY_SHOW_APP_NAMES, value.showAppNames)
             .apply()
+        _appearance.value = value
     }
 
     fun setWarningMinutes(value: List<Int>) {
         val validated = parseWarnings(value.joinToString(",")) ?: return
         prefs.edit().putString(KEY_WARNINGS, validated.joinToString(",")).apply()
+        _warningMinutes.value = validated
     }
 
     private fun readAppearance(source: SharedPreferences): Appearance {
@@ -76,7 +64,9 @@ class UserSettingsRepository @Inject constructor(
             density = enumValue(source.string(KEY_DENSITY), defaults.density),
             reducedMotion = source.boolean(KEY_REDUCED_MOTION, defaults.reducedMotion),
             weeklyLaunch = source.boolean(KEY_WEEKLY_LAUNCH, defaults.weeklyLaunch),
-            mondayStart = source.boolean(KEY_MONDAY_START, defaults.mondayStart)
+            mondayStart = source.boolean(KEY_MONDAY_START, defaults.mondayStart),
+            mode = appearanceMode(source.string(KEY_MODE), source.all[KEY_DARK_MODE] as? Boolean),
+            showAppNames = source.boolean(KEY_SHOW_APP_NAMES, defaults.showAppNames)
         )
     }
 
@@ -102,5 +92,7 @@ class UserSettingsRepository @Inject constructor(
         private const val KEY_WEEKLY_LAUNCH = "appearance_weekly_launch"
         private const val KEY_MONDAY_START = "appearance_monday_start"
         private const val KEY_WARNINGS = "warning_minutes"
+        private const val KEY_MODE = "appearance_mode"
+        private const val KEY_SHOW_APP_NAMES = "appearance_show_app_names"
     }
 }

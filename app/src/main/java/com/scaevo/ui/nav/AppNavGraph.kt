@@ -4,11 +4,19 @@ import androidx.compose.runtime.*
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.scaevo.data.settings.weekStart
 import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.components.MorphingTitle
+import com.scaevo.ui.components.SelectionMotionMillis
 import com.scaevo.ui.focus.FocusScreen
 import com.scaevo.ui.theme.LocalAppearance
 import androidx.compose.ui.platform.LocalContext
@@ -44,12 +52,12 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     }
     val nav = rememberNavController()
     val appearance = LocalAppearance.current
-    val routes = listOf("dashboard", "reports", "budgets", "focus", "settings")
+    val routes = listOf("dashboard", "reports", "budgets", "focus")
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty().substringBefore('/')
     val selected = when (route) {
         "report" -> 1
-        "presets" -> 2
+        "presets" -> 3
         else -> routes.indexOf(route).coerceAtLeast(0)
     }
     fun jump(dest: String) {
@@ -59,42 +67,61 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     fun report(range: ReportRange, pkg: String? = null) {
         nav.navigate("report/${range.period}/${range.start.toEpochDay()}/${range.end.toEpochDay()}/${android.net.Uri.encode(pkg ?: "-")}")
     }
-    val ms = if (appearance.reducedMotion) 0 else 240
+    val ms = if (appearance.reducedMotion) 0 else SelectionMotionMillis
+    fun index(route: String?): Int = when (route?.substringBefore('/')) {
+        "dashboard" -> 0
+        "reports", "report" -> 1
+        "budgets" -> 2
+        "focus", "presets" -> 3
+        else -> 4
+    }
+    var refreshRevision by remember { mutableIntStateOf(0) }
+    val root = route in routes
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    if (root) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        MorphingTitle(listOf("Home", "Reports", "Budgets", "Focus")[selected], Modifier.weight(1f))
+        if (route == "dashboard") {
+            IconButton(onClick = { refreshRevision++ }) { Icon(Icons.Outlined.Refresh, "Refresh usage") }
+            IconButton(onClick = { nav.navigate("settings") }) { Icon(Icons.Outlined.Settings, "Settings") }
+        }
+    }
     NavHost(navController = nav, startDestination = "dashboard", modifier = Modifier.weight(1f),
-        enterTransition = { slideInHorizontally(tween(ms)) { it / 5 } + fadeIn(tween(ms)) },
-        exitTransition = { slideOutHorizontally(tween(ms)) { -it / 5 } + fadeOut(tween(ms)) },
-        popEnterTransition = { slideInHorizontally(tween(ms)) { -it / 5 } + fadeIn(tween(ms)) },
-        popExitTransition = { slideOutHorizontally(tween(ms)) { it / 5 } + fadeOut(tween(ms)) }) {
+        enterTransition = { val direction = if (index(targetState.destination.route) >= index(initialState.destination.route)) 1 else -1
+            slideInHorizontally(tween(ms)) { it * direction / 5 } + fadeIn(tween(ms)) + scaleIn(tween(ms), initialScale = .96f) },
+        exitTransition = { val direction = if (index(targetState.destination.route) >= index(initialState.destination.route)) 1 else -1
+            slideOutHorizontally(tween(ms)) { -it * direction / 5 } + fadeOut(tween(ms)) + scaleOut(tween(ms), targetScale = .96f) },
+        popEnterTransition = { slideInHorizontally(tween(ms)) { -it / 5 } + fadeIn(tween(ms)) + scaleIn(tween(ms), initialScale = .96f) },
+        popExitTransition = { slideOutHorizontally(tween(ms)) { it / 5 } + fadeOut(tween(ms)) + scaleOut(tween(ms), targetScale = .96f) }) {
         composable("dashboard") {
-            DashboardScreen(hiltViewModel(), ::report)
+            DashboardScreen(hiltViewModel(), ::report, refreshRevision)
         }
         composable("reports") {
             ReportScreen(hiltViewModel(), ReportRange.calendar(Period.Week, LocalDate.now(), LocalAppearance.current.weekStart),
-                null, { nav.popBackStack() }, ::report)
+                null, { nav.popBackStack() }, ::report, showRootTitle = false)
         }
         composable("report/{period}/{start}/{end}/{pkg}") { entry ->
             val args = checkNotNull(entry.arguments)
             fun arg(key: String) = checkNotNull(args.getString(key))
             val range = ReportRange(Period.valueOf(arg("period")), LocalDate.ofEpochDay(arg("start").toLong()),
                 LocalDate.ofEpochDay(arg("end").toLong()))
-            ReportScreen(hiltViewModel(), range, arg("pkg").takeUnless { it == "-" }, { nav.popBackStack() }, ::report)
+            ReportScreen(hiltViewModel(), range, arg("pkg").takeUnless { it == "-" }, { nav.popBackStack() }, ::report, nested = true)
         }
-        composable("budgets") { BlocklistScreen(hiltViewModel()) }
+        composable("budgets") { BlocklistScreen(hiltViewModel(), showRootTitle = false) }
         composable("presets") { BlocklistScreen(hiltViewModel(), initialTab = 3) }
         composable("focus") {
-            FocusScreen(hiltViewModel(), hiltViewModel(), { nav.popBackStack() }, { nav.navigate("presets") })
+            FocusScreen(hiltViewModel(), hiltViewModel(), { nav.popBackStack() }, { nav.navigate("presets") }, showTitle = false)
         }
         composable("settings") { SettingsScreen(hiltViewModel()) { nav.popBackStack() } }
     }
-    SegmentBar(listOf("Home", "Reports", "Budgets", "Focus", "Settings"), selected,
+    SegmentBar(listOf("Home", "Reports", "Budgets", "Focus"), selected,
         Modifier.padding(horizontal = 12.dp, vertical = 6.dp), 57.dp) { i ->
         if (route != routes[i]) jump(routes[i])
     }
     }
     LaunchedEffect(shortcut) {
         if (shortcut != null) {
-            if (shortcut in routes || shortcut == "presets") jump(shortcut)
+            if (shortcut in routes || shortcut == "presets" || shortcut == "settings") jump(shortcut)
             consumed()
         }
     }

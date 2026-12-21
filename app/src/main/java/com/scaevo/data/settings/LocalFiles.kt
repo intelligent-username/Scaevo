@@ -1,6 +1,7 @@
 package com.scaevo.data.settings
 
 import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.room.withTransaction
 import com.scaevo.blocking.RuleStore
@@ -52,9 +53,13 @@ class LocalFiles @Inject constructor(
                     if (blocks.contains(key)) record.put("blocks", blocks.getInt(key, 0))
                     history.put(record)
                 }
+                val appearance = preferences.appearance.value
+                val systemDark = context.resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
                 writer.write(JSONObject().put("scaevo", 1).put("days", history)
                     .put("rules", JSONObject(current.ledger.active))
-                    .put("dark", preferences.darkModeEnabled.value).toString())
+                    .put("dark", appearance.mode.isDark(systemDark))
+                    .put("appearance", appearanceJson(appearance)).toString())
         }
         "Exported ${rows.size} completed app records"
     }
@@ -114,9 +119,9 @@ class LocalFiles @Inject constructor(
         }
         val saved = json.getJSONObject("rules")
         val values = saved.keys().asSequence().associateWith { saved.getString(it) }
-        val dark = json.getBoolean("dark")
+        val dark = if (json.has("dark")) json.getBoolean("dark") else null
         val fresh = rules.restoreIfEmpty(values)
-        if (fresh) preferences.setDarkModeEnabled(dark)
+        if (fresh) preferences.setAppearance(readBackupAppearance(json.optJSONObject("appearance"), dark))
         val added = mutableSetOf<Long>()
         db.withTransaction {
             for ((summary, rows) in validated) {
@@ -136,5 +141,25 @@ class LocalFiles @Inject constructor(
         }
         editor.apply()
         "Restored ${added.size} missing days. " + if (fresh) "Settings restored." else "Existing rules kept."
+    }
+
+    private fun appearanceJson(value: Appearance): JSONObject = JSONObject()
+        .put("mode", value.mode.name).put("palette", value.palette.name)
+        .put("graph", value.graph.name).put("density", value.density.name)
+        .put("reducedMotion", value.reducedMotion).put("weeklyLaunch", value.weeklyLaunch)
+        .put("mondayStart", value.mondayStart).put("showAppNames", value.showAppNames)
+
+    private fun readBackupAppearance(json: JSONObject?, dark: Boolean?): Appearance {
+        val defaults = Appearance()
+        return Appearance(
+            palette = Palette.entries.firstOrNull { it.name == json?.optString("palette") } ?: defaults.palette,
+            graph = MainGraph.entries.firstOrNull { it.name == json?.optString("graph") } ?: defaults.graph,
+            density = DensityMode.entries.firstOrNull { it.name == json?.optString("density") } ?: defaults.density,
+            reducedMotion = json?.optBoolean("reducedMotion", defaults.reducedMotion) ?: defaults.reducedMotion,
+            weeklyLaunch = json?.optBoolean("weeklyLaunch", defaults.weeklyLaunch) ?: defaults.weeklyLaunch,
+            mondayStart = json?.optBoolean("mondayStart", defaults.mondayStart) ?: defaults.mondayStart,
+            mode = appearanceMode(json?.optString("mode"), dark),
+            showAppNames = json?.optBoolean("showAppNames", defaults.showAppNames) ?: defaults.showAppNames
+        )
     }
 }

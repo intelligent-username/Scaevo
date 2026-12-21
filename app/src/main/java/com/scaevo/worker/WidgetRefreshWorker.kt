@@ -1,6 +1,8 @@
 package com.scaevo.worker
 
 import android.content.Context
+import android.content.res.Configuration
+import com.scaevo.data.settings.isDark
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
 import com.scaevo.data.repository.UsageRepository
@@ -22,7 +24,10 @@ class WidgetRefreshWorker @AssistedInject constructor(
         val day = try { repository.readDay() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { null }
-        UsageWidgetReceiver.update(applicationContext, ids, day, settings.darkModeEnabled.value, settings.appearance.value)
+        val appearance = settings.appearance.value
+        val systemDark = applicationContext.resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        UsageWidgetReceiver.update(applicationContext, ids, day, appearance.mode.isDark(systemDark), appearance)
         return Result.success()
     }
 

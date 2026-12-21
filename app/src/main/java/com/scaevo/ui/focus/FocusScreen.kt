@@ -33,7 +33,8 @@ private fun duration(ms: Long): String {
 }
 
 @Composable
-fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: () -> Unit, openPresets: () -> Unit) {
+fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: () -> Unit, openPresets: () -> Unit,
+                showTitle: Boolean = true) {
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, viewModel) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -55,8 +56,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         tween(if (LocalAppearance.current.reducedMotion) 0 else 280), label = "Timer mode")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = back) { Text("← Back") }
+        if (showTitle) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Focus", style = MaterialTheme.typography.headlineMedium)
         }
         SegmentBar(listOf("Focus", "Relax"), if (focus) 0 else 1) {

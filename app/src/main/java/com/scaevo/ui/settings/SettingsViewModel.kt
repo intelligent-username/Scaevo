@@ -20,7 +20,6 @@ class SettingsViewModel @Inject constructor(
     private val rules: RuleStore,
     private val files: LocalFiles
 ) : ViewModel() {
-    val darkModeEnabled = settingsRepository.darkModeEnabled
     val appearance = settingsRepository.appearance
     val warningMinutes = settingsRepository.warningMinutes
     val settings = rules.state
@@ -28,11 +27,7 @@ class SettingsViewModel @Inject constructor(
     val message = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
 
-    fun setDarkModeEnabled(enabled: Boolean) {
-        settingsRepository.setDarkModeEnabled(enabled)
-    }
-
-    fun setAppearance(value: Appearance) = settingsRepository.setAppearance(value)
+    fun updateAppearance(transform: (Appearance) -> Appearance) = settingsRepository.updateAppearance(transform)
     fun setWarnings(value: String): Boolean {
         val parsed = parseWarnings(value) ?: return false
         settingsRepository.setWarningMinutes(parsed)

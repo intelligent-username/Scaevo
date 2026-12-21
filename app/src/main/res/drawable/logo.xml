@@ -1,14 +1,13 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="100"
-    android:viewportHeight="100">
-    <!-- Thick Square Border -->
+    android:viewportWidth="108"
+    android:viewportHeight="108">
     <path
-        android:fillColor="#000000"
-        android:pathData="M15,15 v70 h70 v-70 h-70 M25,25 h50 v50 h-50 v-50" />
-    <!-- Circle in center -->
-    <path
-        android:fillColor="#000000"
-        android:pathData="M50,35 A15,15 0 1,1 50,65 A15,15 0 1,1 50,35" />
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#1E62C7"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="miter"
+        android:pathData="M63.6,51 L67.2,48 L69.6,36 L60,24 L45.6,36 L43.2,48 L52.8,60 L50.4,72 M57.6,36 L55.2,48 L64.8,60 L62.4,72 L48,84 L38.4,72 L40.8,60 L44.4,57" />
 </vector>

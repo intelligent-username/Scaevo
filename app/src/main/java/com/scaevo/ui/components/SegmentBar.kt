@@ -1,6 +1,7 @@
 package com.scaevo.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +32,7 @@ import com.scaevo.ui.theme.LocalAppearance
 fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
                minCell: Dp = 64.dp, onSelect: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val duration = if (LocalAppearance.current.reducedMotion) 0 else 260
+    val duration = if (LocalAppearance.current.reducedMotion) 0 else SelectionMotionMillis
     val scroll = rememberScrollState()
     val inner = RoundedCornerShape(14.dp)
     val outer = RoundedCornerShape(18.dp)
@@ -47,16 +49,18 @@ fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifie
             if (duration == 0) scroll.scrollTo(left) else scroll.animateScrollTo(left, tween(duration))
         }
         Box(Modifier.align(Alignment.Center).horizontalScroll(scroll)) {
-            Box(Modifier.matchParentSize().padding(start = position)) {
-                Box(Modifier.width(width).fillMaxHeight().shadow(2.dp, inner)
-                    .background(colors.surface, inner).border(1.dp, Color.White.copy(alpha = .12f), inner))
+            Box(Modifier.matchParentSize()) {
+                Box(Modifier.offset(x = position).width(width).fillMaxHeight()
+                    .shadow(2.dp, inner).background(colors.surface, inner).border(1.dp, colors.primary, inner))
             }
             Row(Modifier.selectableGroup().height(IntrinsicSize.Min)) {
                 labels.forEachIndexed { i, label ->
+                    val emphasis by animateFloatAsState(if (i == selected) 1f else .96f, tween(duration), label = "Tab emphasis")
                     Box(Modifier.width(width).fillMaxHeight().heightIn(min = 48.dp).clip(inner)
                         .selectable(i == selected, role = Role.Tab) { onSelect(i) }
                         .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        Text(label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
+                        Text(label, Modifier.graphicsLayer { scaleX = emphasis; scaleY = emphasis },
+                            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (i == selected) colors.primary else colors.onSurfaceVariant)
                     }

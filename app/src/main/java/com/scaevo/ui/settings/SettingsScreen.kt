@@ -10,10 +10,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import com.scaevo.ui.components.SegmentBar
-import com.scaevo.ui.theme.oceanScheme
+import com.scaevo.ui.theme.seriesColors
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.scaevo.data.settings.AppearanceMode
+import com.scaevo.data.settings.isDark
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.ui.semantics.heading
@@ -45,8 +48,8 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
-    val dark by viewModel.darkModeEnabled.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+    val dark = appearance.mode.isDark(isSystemInDarkTheme())
     val warnings by viewModel.warningMinutes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -77,11 +80,14 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Section("Appearance") {
-                SettingToggle("Dark mode", dark, viewModel::setDarkModeEnabled)
+                Text("Theme", style = MaterialTheme.typography.titleMedium)
+                SegmentBar(listOf("System", "Light", "Dark"), appearance.mode.ordinal) { index ->
+                    viewModel.updateAppearance { it.copy(mode = AppearanceMode.entries[index]) }
+                }
                 Text("Palette", style = MaterialTheme.typography.titleMedium)
                 Palette.entries.forEach { palette ->
                     val selected = appearance.palette == palette
-                    val swatch = remember(palette, dark) { oceanScheme(palette, dark) }
+                    val swatch = remember(palette, dark) { seriesColors(palette, dark) }
                     val name = when (palette) {
                         Palette.Ocean -> "Saturated ocean"
                         Palette.Graphite -> "Graphite & glacier"
@@ -90,18 +96,21 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                         else -> palette.name
                     }
                     Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
-                        viewModel.setAppearance(appearance.copy(palette = palette))
+                        viewModel.updateAppearance { it.copy(palette = palette) }
                     }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(name, Modifier.weight(1f))
-                        listOf(swatch.background, swatch.surfaceVariant, swatch.primary).forEach { ink ->
-                            Box(Modifier.padding(end = 4.dp).size(18.dp).background(ink, RoundedCornerShape(6.dp)))
+                        Canvas(Modifier.size(32.dp)) {
+                            swatch.forEachIndexed { index, ink ->
+                                drawArc(ink, index * 72f - 90f, 72f, useCenter = true)
+                            }
                         }
                         RadioButton(selected, null, modifier = Modifier.padding(start = 6.dp))
                     }
                 }
                 Text("Main graph", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
                 SegmentBar(listOf("Bars", "Ring", "Ribbon"), appearance.graph.ordinal, Modifier.padding(vertical = 8.dp)) {
-                    viewModel.setAppearance(appearance.copy(graph = MainGraph.entries[it]))
+                    val graph = MainGraph.entries[it]
+                    viewModel.updateAppearance { current -> current.copy(graph = graph) }
                 }
                 Text(when (appearance.graph) {
                     MainGraph.Bars -> "When you use your phone, stacked by category."
@@ -109,17 +118,26 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     MainGraph.Ribbon -> "One row per category. Stronger color means more time."
                 }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SettingToggle("Compact spacing", appearance.density == DensityMode.Compact) {
-                    viewModel.setAppearance(appearance.copy(density = if (it) DensityMode.Compact else DensityMode.Spacious))
+                    val density = if (it) DensityMode.Compact else DensityMode.Spacious
+                    viewModel.updateAppearance { current -> current.copy(density = density) }
                 }
                 SettingToggle("Reduce motion", appearance.reducedMotion) {
-                    viewModel.setAppearance(appearance.copy(reducedMotion = it))
+                    val enabled = it
+                    viewModel.updateAppearance { current -> current.copy(reducedMotion = enabled) }
                 }
                 Text("Default view", style = MaterialTheme.typography.titleMedium)
                 SegmentBar(listOf("Daily", "Weekly"), if (appearance.weeklyLaunch) 1 else 0) {
-                    viewModel.setAppearance(appearance.copy(weeklyLaunch = it == 1))
+                    val weekly = it == 1
+                    viewModel.updateAppearance { current -> current.copy(weeklyLaunch = weekly) }
                 }
-                SettingToggle(if (appearance.mondayStart) "Start week on Monday" else "Start week on Sunday", appearance.mondayStart) {
-                    viewModel.setAppearance(appearance.copy(mondayStart = it))
+                Text("Start week on", style = MaterialTheme.typography.titleMedium)
+                SegmentBar(listOf("Sunday", "Monday"), if (appearance.mondayStart) 1 else 0) {
+                    val monday = it == 1
+                    viewModel.updateAppearance { current -> current.copy(mondayStart = monday) }
+                }
+                SettingToggle("Show app names", appearance.showAppNames) {
+                    val show = it
+                    viewModel.updateAppearance { current -> current.copy(showAppNames = show) }
                 }
             }
             Section("Protection") {
@@ -269,6 +287,6 @@ private fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> 
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(checked = enabled, onCheckedChange = update, modifier = Modifier.clearAndSetSemantics {})
+        Switch(checked = enabled, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
     }
 }

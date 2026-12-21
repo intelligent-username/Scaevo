@@ -22,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -30,6 +32,8 @@ import com.scaevo.blocking.decodeWindow
 import com.scaevo.blocking.section
 import com.scaevo.ui.components.AppLimitProgressBar
 import com.scaevo.ui.components.InstalledIcon
+import com.scaevo.ui.components.MorphingTitle
+import com.scaevo.ui.components.SelectionMotionMillis
 import java.text.DateFormat
 import java.time.DayOfWeek
 import java.time.LocalTime
@@ -39,7 +43,8 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
+fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: Boolean = initialTab != 0,
+                    showRootTitle: Boolean = true) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val installed by viewModel.apps.collectAsStateWithLifecycle()
     val activeLabels by viewModel.activeLabels.collectAsStateWithLifecycle()
@@ -54,7 +59,8 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
     val policy = remember(settings) { settings.policy() }
     val counts = remember(policy) { policy.categories.values.groupingBy { it }.eachCount() }
-    val duration = if (LocalAppearance.current.reducedMotion) 0 else 285
+    val duration = if (LocalAppearance.current.reducedMotion) 0 else SelectionMotionMillis
+    val showAppNames = LocalAppearance.current.showAppNames
     val apps = installed.orEmpty()
     val labels = remember(settings, activeLabels, apps) { settings.names + activeLabels + apps }
     val presets = remember(settings) { settings.presets }
@@ -73,22 +79,27 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     Scaffold(
         snackbarHost = { SnackbarHost(host) },
         topBar = {
-            TopAppBar(title = { Text("Budgets") }, navigationIcon = {
-                IconButton(onClick = { back?.onBackPressed() }) {
+            if (nested || showRootTitle) TopAppBar(title = { Text("Budgets") }, navigationIcon = {
+                if (nested) IconButton(onClick = { back?.onBackPressed() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                 }
             })
         }
     ) { padding ->
         Column(Modifier.padding(padding)) {
-            SegmentBar(listOf("Active", "Categories", "Apps", "Presets", "Schedule"), tab,
+            val sections = listOf("Active", "Categories", "Apps", "Presets", "Schedule")
+            MorphingTitle(sections[tab], Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleLarge)
+            SegmentBar(sections, tab,
                 Modifier.padding(horizontal = 16.dp), minCell = 82.dp) {
                 if (it != tab) { search = ""; tab = it }
             }
             AnimatedContent(targetState = tab, transitionSpec = {
                 val direction = if (targetState > initialState) 1 else -1
-                slideInHorizontally(tween(duration)) { it * direction } togetherWith
-                    slideOutHorizontally(tween(duration)) { -it * direction }
+                (slideInHorizontally(tween(duration)) { it * direction / 5 } + fadeIn(tween(duration)) +
+                    scaleIn(tween(duration), initialScale = .96f)) togetherWith
+                    (slideOutHorizontally(tween(duration)) { -it * direction / 5 } + fadeOut(tween(duration)) +
+                        scaleOut(tween(duration), targetScale = .96f))
             }, label = "Budget section") { page ->
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,7 +178,9 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                 else -> "Set limit"
                             }
                             val tint = seriesColor(group ?: id)
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                            Column(Modifier.fillMaxWidth().semantics {
+                                if (!id.startsWith("@") && !showAppNames) contentDescription = labels[id] ?: id
+                            }.clip(RoundedCornerShape(20.dp))
                                 .background(if (page == 2) MaterialTheme.colorScheme.surface else tint.copy(alpha = .09f)).clickable {
                                 editor = if (page == 1) "members:$id" else "limit:$id"
                             }.padding(horizontal = 12.dp, vertical = 16.dp)) {
@@ -177,7 +190,8 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                         Spacer(Modifier.width(8.dp))
                                     } else Box(Modifier.padding(end = 12.dp).size(12.dp).background(tint, RoundedCornerShape(4.dp)))
                                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Text(labels[id] ?: id, style = MaterialTheme.typography.titleMedium)
+                                        if (id.startsWith("@") || showAppNames)
+                                            Text(labels[id] ?: id, style = MaterialTheme.typography.titleMedium)
                                         val info = if (id.startsWith("@")) "${counts[id] ?: 0} apps" + if (page == 1) " · Edit members" else ""
                                             else group?.let { settings.names[it] }
                                         if (info != null) Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -190,7 +204,6 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                 }
                                 if (page == 1) Row(Modifier.horizontalScroll(rememberScrollState())) {
                                     TextButton(onClick = { editor = "limit:$id" }) { Text("Limit") }
-                                    TextButton(onClick = { editor = "name:$id" }) { Text("Rename") }
                                     TextButton(onClick = { confirm = "name:$id" }) { Text("Remove") }
                                 }
                             }

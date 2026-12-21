@@ -3,6 +3,8 @@ package com.scaevo
 import android.os.Bundle
 import android.content.Intent
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.scaevo.data.settings.isDark
 import androidx.compose.material3.Surface
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -33,9 +35,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         shortcut.value = intent.getStringExtra("shortcut")
         setContent {
-            val darkTheme = userSettingsRepository.darkModeEnabled
-                .collectAsStateWithLifecycle().value
             val appearance = userSettingsRepository.appearance.collectAsStateWithLifecycle().value
+            val darkTheme = appearance.mode.isDark(isSystemInDarkTheme())
 
             AppTheme(darkTheme = darkTheme, appearance = appearance) {
                 Surface {

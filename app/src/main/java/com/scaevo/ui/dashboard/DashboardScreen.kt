@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -39,7 +38,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (ReportRange, String) -> Unit) {
+fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (ReportRange, String) -> Unit,
+                    refreshRevision: Int = 0) {
     val appearance = LocalAppearance.current
     val connected by AppBlockingAccessibilityService.connected.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -57,7 +57,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     var search by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
-    val today = remember(revision) { LocalDate.now() }
+    val today = remember(revision, refreshRevision) { LocalDate.now() }
     val anchor = selected?.let { minOf(today, LocalDate.ofEpochDay(it)) } ?: today
     val range = ReportRange.calendar(if (weekly) Period.Week else Period.Day, anchor, appearance.weekStart)
     fun shift(n: Long) {
@@ -67,7 +67,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     }
     var data by remember(range) { mutableStateOf<Report?>(null) }
     var failed by remember(range) { mutableStateOf(false) }
-    LaunchedEffect(range, revision, settings.revision) {
+    LaunchedEffect(range, revision, refreshRevision, settings.revision) {
         failed = false
         try { data = viewModel.load(range) }
         catch (cancel: CancellationException) { throw cancel }
@@ -91,10 +91,6 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     val period = if (live) "today" else if (weekly) "week" else "day"
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Home", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
-                IconButton(onClick = { revision++ }) { Icon(Icons.Outlined.Refresh, "Refresh usage") }
-            }
             if (!connected) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text("Blocking disconnected · Check access", color = colors.error)
             }

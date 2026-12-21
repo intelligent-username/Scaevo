@@ -7,6 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scaevo.data.settings.isDark
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -26,9 +29,9 @@ class BlockedActivity : ComponentActivity() {
     @Inject lateinit var preferences: UserSettingsRepository
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dark = preferences.darkModeEnabled.value
-        val appearance = preferences.appearance.value
         setContent {
+            val appearance = preferences.appearance.collectAsStateWithLifecycle().value
+            val dark = appearance.mode.isDark(isSystemInDarkTheme())
             AppTheme(dark, appearance) {
                 BackHandler { home() }
                 BlockNotice(intent, ::home)
