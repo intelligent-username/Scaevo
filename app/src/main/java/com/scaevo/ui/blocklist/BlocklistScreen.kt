@@ -1,7 +1,14 @@
 package com.scaevo.ui.blocklist
 
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.seriesColor
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +53,8 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
     val policy = remember(settings) { settings.policy() }
+    val counts = remember(policy) { policy.categories.values.groupingBy { it }.eachCount() }
+    val duration = if (LocalAppearance.current.reducedMotion) 0 else 285
     val apps = installed.orEmpty()
     val labels = remember(settings, activeLabels, apps) { settings.names + activeLabels + apps }
     val presets = remember(settings) { settings.presets }
@@ -72,12 +81,15 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
         }
     ) { padding ->
         Column(Modifier.padding(padding)) {
-            ScrollableTabRow(tab, edgePadding = 8.dp) {
-                listOf("Active", "Categories", "Apps", "Focus", "Schedule").forEachIndexed { index, label ->
-                    Tab(selected = index == tab, onClick = { tab = index }, text = { Text(label) })
-                }
+            SegmentBar(listOf("Active", "Categories", "Apps", "Presets", "Schedule"), tab,
+                Modifier.padding(horizontal = 16.dp), minCell = 82.dp) {
+                if (it != tab) { search = ""; tab = it }
             }
-            AnimatedContent(targetState = tab, label = "Budget section") { page ->
+            AnimatedContent(targetState = tab, transitionSpec = {
+                val direction = if (targetState > initialState) 1 else -1
+                slideInHorizontally(tween(duration)) { it * direction } togetherWith
+                    slideOutHorizontally(tween(duration)) { -it * direction }
+            }, label = "Budget section") { page ->
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     settings.focus?.let { session ->
@@ -99,10 +111,12 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                         if (page == 0) {
                             item {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { tab = 1 }) { Text("Category limit") }
-                                    FilledTonalButton(onClick = { tab = 2 }) { Text("App limit") }
+                                    Button(onClick = { search = ""; tab = 1 }) { Text("Category limit") }
+                                    FilledTonalButton(onClick = { search = ""; tab = 2 }) { Text("App limit") }
                                 }
                             }
+                            item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
+                                singleLine = true, label = { Text("Search active limits") }) }
                         } else if (page == 2) {
                             item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
                                 singleLine = true, label = { Text("Search apps") }) }
@@ -110,20 +124,32 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                         } else {
                             item {
                                 Button(onClick = { editor = "name:" }) { Text("New category") }
+                                if (installed == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                if (settings.names.values.none { it.equals("Finance", true) }) {
+                                    val finance = suggestions.filterValues { it == "Finance" }.keys
+                                        .filter { it !in policy.categories && "category:$it" !in settings.ledger.pending }
+                                    TextButton(enabled = installed != null, onClick = {
+                                        val id = if ("@autoFinance" in settings.names) "@${java.util.UUID.randomUUID()}" else "@autoFinance"
+                                        viewModel.save(mapOf("name:$id" to "Finance"))
+                                        editor = "finance:$id"
+                                    }) { Text("Add Finance · ${finance.size} suggested apps") }
+                                }
                                 if (suggestions.isNotEmpty()) {
                                     TextButton(onClick = { confirm = "suggest" }) { Text("Use suggested groups") }
                                 }
                             }
                         }
                         val targets = when (page) {
-                            0 -> policy.limits.keys.sortedByDescending { it.startsWith("@") }
+                            0 -> policy.limits.keys.filter {
+                                it.contains(search, true) || labels[it]?.contains(search, true) == true
+                            }.sortedWith(compareByDescending<String> { it.startsWith("@") }.thenBy { labels[it] ?: it })
                             1 -> settings.names.keys.toList()
                             else -> matches
                         }
                         if (targets.isEmpty() && (page != 2 || installed != null)) item {
                             Text(when (page) {
                                 0 -> "No daily limits or permanent blocks yet"
-                                1 -> "Create a category, then assign its members under Apps."
+                                1 -> "Create a category or use suggestions, then tap its name to choose apps."
                                 else -> "No matching apps"
                             }, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -140,15 +166,19 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                 limit != null -> "$limit min/day"
                                 else -> "Set limit"
                             }
-                            Column(Modifier.fillMaxWidth().clickable { editor = "limit:$id" }.padding(vertical = 16.dp)) {
+                            val tint = seriesColor(group ?: id)
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                .background(if (page == 2) MaterialTheme.colorScheme.surface else tint.copy(alpha = .09f)).clickable {
+                                editor = if (page == 1) "members:$id" else "limit:$id"
+                            }.padding(horizontal = 12.dp, vertical = 16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (!id.startsWith("@")) {
                                         InstalledIcon(id)
                                         Spacer(Modifier.width(8.dp))
-                                    }
+                                    } else Box(Modifier.padding(end = 12.dp).size(12.dp).background(tint, RoundedCornerShape(4.dp)))
                                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                         Text(labels[id] ?: id, style = MaterialTheme.typography.titleMedium)
-                                        val info = if (id.startsWith("@")) "${policy.categories.values.count { it == id }} apps"
+                                        val info = if (id.startsWith("@")) "${counts[id] ?: 0} apps" + if (page == 1) " · Edit members" else ""
                                             else group?.let { settings.names[it] }
                                         if (info != null) Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -158,9 +188,13 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                     today?.let { AppLimitProgressBar(policy.consumed(id, it), limit, Modifier.padding(top = 12.dp)) }
                                         ?: Text("Usage unavailable")
                                 }
-                                if (page == 1) TextButton(onClick = { editor = "name:$id" }) { Text("Rename") }
+                                if (page == 1) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    TextButton(onClick = { editor = "limit:$id" }) { Text("Limit") }
+                                    TextButton(onClick = { editor = "name:$id" }) { Text("Rename") }
+                                    TextButton(onClick = { confirm = "name:$id" }) { Text("Remove") }
+                                }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            if (page == 2) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     } else {
                         val focus = page == 3
@@ -195,11 +229,21 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
             }
         }
     }
-    editor?.let { RuleEditor(it, settings, apps, { editor = null }, viewModel::save) }
+    editor?.let { key ->
+        val finance = key.startsWith("finance:")
+        val id = key.substringAfter(':')
+        if (!finance || id in settings.names) {
+            RuleEditor(if (finance) "members:$id" else key, settings, activeLabels + apps,
+                { editor = null }, viewModel::save,
+                if (finance) suggestions.filterValues { it == "Finance" }.keys.filter {
+                    it !in policy.categories && "category:$it" !in settings.ledger.pending
+                } else emptyList())
+        }
+    }
     confirm?.let { action ->
         val preset = presets[action.substringAfter(':')]
         val message = when {
-            action == "suggest" -> "Group unassigned apps using Android’s categories? Existing assignments stay unchanged."
+            action == "suggest" -> "Group unassigned apps using Android categories and Finance suggestions for banking, investing and wallets? Existing assignments stay unchanged."
             action.startsWith("start:") -> "Start ${preset?.name} for ${preset?.minutes} minutes? It cannot end early."
             else -> "Remove this rule? Protected changes will wait for the configured delay."
         }

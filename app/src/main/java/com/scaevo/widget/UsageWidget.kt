@@ -12,6 +12,9 @@ import android.widget.RemoteViews
 import com.scaevo.MainActivity
 import com.scaevo.R
 import com.scaevo.data.repository.UsageDay
+import com.scaevo.data.settings.Appearance
+import com.scaevo.ui.theme.oceanScheme
+import androidx.compose.ui.graphics.toArgb
 import com.scaevo.ui.utils.formatDuration
 import com.scaevo.worker.WidgetRefreshWorker
 import java.time.Instant
@@ -37,11 +40,12 @@ class UsageWidgetReceiver : AppWidgetProvider() {
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, UsageWidgetReceiver::class.java))
 
-        fun update(context: Context, ids: IntArray, day: UsageDay?, dark: Boolean) {
+        fun update(context: Context, ids: IntArray, day: UsageDay?, dark: Boolean, appearance: Appearance) {
             val manager = AppWidgetManager.getInstance(context)
-            val ink = if (dark) 0xFFF2F4F7.toInt() else 0xFF181D24.toInt()
-            val accent = if (dark) 0xFF97BCFF.toInt() else 0xFF2057AD.toInt()
-            val background = if (dark) 0xFF121519.toInt() else 0xFFFAFAF7.toInt()
+            val scheme = oceanScheme(appearance.palette, dark)
+            val ink = scheme.onBackground.toArgb()
+            val accent = scheme.primary.toArgb()
+            val background = scheme.background.toArgb()
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun launch(code: Int, route: String) = PendingIntent.getActivity(context, code,
                 Intent(context, MainActivity::class.java).putExtra("shortcut", route)

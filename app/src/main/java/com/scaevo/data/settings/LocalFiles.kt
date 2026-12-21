@@ -27,7 +27,7 @@ class LocalFiles @Inject constructor(
     private val stats get() = db.dailyUsageStatDao()
     private val summaries get() = db.dailyDeviceSummaryDao()
 
-    suspend fun export(uri: Uri, csv: Boolean): String = withContext(Dispatchers.IO) {
+    suspend fun export(uri: Uri): String = withContext(Dispatchers.IO) {
         val current = rules.refresh()
         val excluded = current.policy().excluded
         val today = LocalDate.now().toEpochDay()
@@ -35,13 +35,6 @@ class LocalFiles @Inject constructor(
         val days = rows.groupBy { it.dateEpochDay }
         val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
         output.bufferedWriter().use { writer ->
-            if (csv) {
-                writer.appendLine("date,package,app,seconds,openings")
-                rows.forEach {
-                    writer.appendLine("${LocalDate.ofEpochDay(it.dateEpochDay)},${cell(it.packageName)}," +
-                        "${cell(it.appLabel)},${it.totalForegroundMs / 1000},${it.launchCount}")
-                }
-            } else {
                 val history = JSONArray()
                 val blocks = context.getSharedPreferences("interventions", Context.MODE_PRIVATE)
                 val unlocks = summaries.getSummariesSince(0).first().associate { it.dateEpochDay to it.unlockCount }
@@ -62,14 +55,8 @@ class LocalFiles @Inject constructor(
                 writer.write(JSONObject().put("scaevo", 1).put("days", history)
                     .put("rules", JSONObject(current.ledger.active))
                     .put("dark", preferences.darkModeEnabled.value).toString())
-            }
         }
         "Exported ${rows.size} completed app records"
-    }
-
-    private fun cell(value: String): String {
-        val safe = if (value.trimStart().firstOrNull()?.let { it in "=+-@" } == true) "'$value" else value
-        return "\"${safe.replace("\"", "\"\"")}\""
     }
 
     suspend fun restore(uri: Uri): String = withContext(Dispatchers.IO) {

@@ -12,23 +12,26 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.scaevo.data.settings.UserSettingsRepository
 import com.scaevo.ui.theme.AppTheme
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import java.util.Date
 
+@AndroidEntryPoint
 class BlockedActivity : ComponentActivity() {
+    @Inject lateinit var preferences: UserSettingsRepository
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dark = getSharedPreferences(UserSettingsRepository.PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(UserSettingsRepository.KEY_DARK_MODE, true)
+        val dark = preferences.darkModeEnabled.value
+        val appearance = preferences.appearance.value
         setContent {
-            AppTheme(dark) {
+            AppTheme(dark, appearance) {
                 BackHandler { home() }
-                BlockNotice(intent, dark, ::home)
+                BlockNotice(intent, ::home)
             }
         }
     }
@@ -40,10 +43,10 @@ class BlockedActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BlockNotice(intent: Intent, dark: Boolean, home: () -> Unit) {
+private fun BlockNotice(intent: Intent, home: () -> Unit) {
     val context = LocalContext.current
     val until = intent.getLongExtra("until", 0L)
-    val accent = if (dark) Color(0xFF8DBAFF) else Color(0xFF245DB7)
+    val accent = MaterialTheme.colorScheme.primary
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(32.dp),
@@ -57,9 +60,7 @@ private fun BlockNotice(intent: Intent, dark: Boolean, home: () -> Unit) {
                 val time = DateFormat.getTimeFormat(context).format(date)
                 Text("Rule ends $day · $time", color = accent, fontFamily = FontFamily.Monospace)
             }
-            Button(onClick = home, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = accent,
-                    contentColor = if (dark) Color(0xFF12161C) else Color.White)) {
+            Button(onClick = home, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                 Text("Go home")
             }
         }

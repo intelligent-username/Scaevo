@@ -50,7 +50,8 @@ data class BudgetPolicy(
     val limits: Map<String, Int> = emptyMap(),
     val schedules: List<WindowRule> = emptyList(),
     val focus: FocusSession? = null,
-    val spentFloors: Map<String, Long> = emptyMap()
+    val spentFloors: Map<String, Long> = emptyMap(),
+    val relaxTargets: Set<String> = emptySet()
 ) {
     data class Decision(
         val blocked: Boolean = false,
@@ -59,6 +60,14 @@ data class BudgetPolicy(
         val untilMs: Long? = null,
         val remainingMs: Long? = null
     )
+
+    fun requiresRelax(pkg: String): Boolean =
+        pkg in relaxTargets || categories[pkg]?.let { it in relaxTargets } == true
+
+    fun gateRelax(pkg: String, base: Decision, available: Boolean): Decision =
+        if (!base.blocked && requiresRelax(pkg) && !available) {
+            Decision(true, "Relax required", pkg)
+        } else base
 
     fun consumed(target: String, usage: Map<String, Long>): Long {
         val measured = if (target.startsWith("@")) {
@@ -95,6 +104,23 @@ data class BudgetPolicy(
     }
 }
 
+data class ProtectionUndo(val id: Long, val key: String, val untilElapsedMs: Long)
+
+internal fun invalidatesUndo(before: RuleLedger, after: RuleLedger): Boolean = before != after
+
+internal data class UndoReceipt(
+    val token: ProtectionUndo,
+    val before: String?,
+    val after: String,
+    val revision: Long,
+    val pendingBefore: Map<String, PendingEdit> = emptyMap(),
+    val pendingAfter: Map<String, PendingEdit> = emptyMap()
+) {
+    fun permits(id: Long, now: Long, revision: Long, ledger: RuleLedger): Boolean =
+        token.id == id && now < token.untilElapsedMs && this.revision == revision &&
+            ledger.active[token.key] == after && token.key !in ledger.pending && ledger.pending == pendingAfter
+}
+
 data class PendingEdit(val value: String?, val dueMs: Long)
 
 /** Immutable settings ledger. A null edit removes a rule, not its usage history. */
@@ -126,9 +152,11 @@ data class RuleLedger(
             "delay" -> (value?.toInt() ?: 0) < current.delayDays
             "protect" -> old == "1" && value != "1"
             "limit" -> old != null && (value == null || value.toInt() > old.toInt())
-            "category" -> old != null && current.active["protect:category"] == "1"
+            "category" -> old != null && (current.active["protect:category"] == "1" ||
+                current.active["protect:focus"] == "1" && current.active["relax:$old"] == "1")
             "exclude" -> value == "1" && current.active["protect:exclude"] == "1"
             "window", "preset" -> old != null && !extendsRestriction && current.active["protect:focus"] == "1"
+            "relax" -> old == "1" && value != "1" && current.active["protect:focus"] == "1"
             else -> false
         }
         if (protected && current.delayDays > 0) {
@@ -136,6 +164,27 @@ data class RuleLedger(
             return current.copy(pending = current.pending + (key to edit))
         }
         val values = if (value == null) current.active - key else current.active + (key to value)
-        return RuleLedger(values, current.pending - key)
+        val updated = RuleLedger(values, current.pending - key)
+        return updated.extendNewRelaxProtection(current, key, value, now)
+    }
+
+    private fun extendNewRelaxProtection(before: RuleLedger, key: String, value: String?, now: Long): RuleLedger {
+        if (value != "1" || before.active[key] == "1" || delayDays == 0) return this
+        if (key != "protect:focus" && (!key.startsWith("relax:") || active["protect:focus"] != "1")) return this
+        val deadline = now + delayDays * 86_400_000L
+        val revised = pending.mapValues { (pendingKey, edit) ->
+            val target = pendingKey.substringAfter(':')
+            val guarded = when {
+                pendingKey.startsWith("relax:") -> key == "protect:focus" && active[pendingKey] == "1"
+                pendingKey.startsWith("category:") -> {
+                    val group = active["category:$target"]
+                    group != null && active["relax:$group"] == "1" &&
+                        (key == "protect:focus" || key == "relax:$group")
+                }
+                else -> false
+            }
+            if (guarded) edit.copy(dueMs = maxOf(edit.dueMs, deadline)) else edit
+        }
+        return copy(pending = revised)
     }
 }

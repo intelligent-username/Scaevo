@@ -3,17 +3,23 @@ package com.scaevo.ui.settings
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.theme.oceanScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,28 +33,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scaevo.data.settings.Palette
+import com.scaevo.data.settings.MainGraph
+import com.scaevo.data.settings.DensityMode
 import java.text.DateFormat
 import java.time.LocalDate
 import java.util.Date
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
     val dark by viewModel.darkModeEnabled.collectAsStateWithLifecycle()
+    val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+    val warnings by viewModel.warningMinutes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val undo by viewModel.undo.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val host = remember { SnackbarHostState() }
     val ledger = settings.ledger
     val days = ledger.delayDays
     var restore by rememberSaveable { mutableStateOf<String?>(null) }
+    var proposed by remember { mutableStateOf<Pair<String, String>?>(null) }
     val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
-        it?.let { uri -> viewModel.export(uri, false) }
-    }
-    val csv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) {
-        it?.let { uri -> viewModel.export(uri, true) }
+        it?.let { uri -> viewModel.export(uri) }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restore = it?.toString() }
     LaunchedEffect(message) {
@@ -67,16 +78,59 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Section("Appearance") {
                 SettingToggle("Dark mode", dark, viewModel::setDarkModeEnabled)
+                Text("Palette", style = MaterialTheme.typography.titleMedium)
+                Palette.entries.forEach { palette ->
+                    val selected = appearance.palette == palette
+                    val swatch = remember(palette, dark) { oceanScheme(palette, dark) }
+                    val name = when (palette) {
+                        Palette.Ocean -> "Saturated ocean"
+                        Palette.Graphite -> "Graphite & glacier"
+                        Palette.SeaGlass -> "Ink & sea glass"
+                        Palette.Citrus -> "Carbon & citrus"
+                        else -> palette.name
+                    }
+                    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
+                        viewModel.setAppearance(appearance.copy(palette = palette))
+                    }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.weight(1f))
+                        listOf(swatch.background, swatch.surfaceVariant, swatch.primary).forEach { ink ->
+                            Box(Modifier.padding(end = 4.dp).size(18.dp).background(ink, RoundedCornerShape(6.dp)))
+                        }
+                        RadioButton(selected, null, modifier = Modifier.padding(start = 6.dp))
+                    }
+                }
+                Text("Main graph", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                SegmentBar(listOf("Bars", "Ring", "Ribbon"), appearance.graph.ordinal, Modifier.padding(vertical = 8.dp)) {
+                    viewModel.setAppearance(appearance.copy(graph = MainGraph.entries[it]))
+                }
+                Text(when (appearance.graph) {
+                    MainGraph.Bars -> "When you use your phone, stacked by category."
+                    MainGraph.Ring -> "Each category’s share of your total time."
+                    MainGraph.Ribbon -> "One row per category. Stronger color means more time."
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SettingToggle("Compact spacing", appearance.density == DensityMode.Compact) {
+                    viewModel.setAppearance(appearance.copy(density = if (it) DensityMode.Compact else DensityMode.Spacious))
+                }
+                SettingToggle("Reduce motion", appearance.reducedMotion) {
+                    viewModel.setAppearance(appearance.copy(reducedMotion = it))
+                }
+                Text("Default view", style = MaterialTheme.typography.titleMedium)
+                SegmentBar(listOf("Daily", "Weekly"), if (appearance.weeklyLaunch) 1 else 0) {
+                    viewModel.setAppearance(appearance.copy(weeklyLaunch = it == 1))
+                }
+                SettingToggle(if (appearance.mondayStart) "Start week on Monday" else "Start week on Sunday", appearance.mondayStart) {
+                    viewModel.setAppearance(appearance.copy(mondayStart = it))
+                }
             }
             Section("Protection") {
-            SettingToggle("Delay limit increases", days > 0) { viewModel.edit("delay", if (it) "1" else "0") }
+            SettingToggle("Delay limit increases", days > 0) { proposed = "delay" to if (it) "1" else "0" }
             AnimatedVisibility(days > 0) {
                 Column {
                     var draft by remember(days, ledger.pending["delay"]) { mutableFloatStateOf(days.coerceAtLeast(1).toFloat()) }
                     Text("${draft.toInt()} ${if (draft.toInt() == 1) "day" else "days"}", style = MaterialTheme.typography.headlineMedium)
                     Slider(draft, { draft = it }, valueRange = 1f..7f, steps = 5,
                         onValueChangeFinished = {
-                            viewModel.edit("delay", draft.roundToInt().toString())
+                            proposed = "delay" to draft.roundToInt().toString()
                             draft = days.toFloat()
                         })
                     Text("Increasing or removing a limit and shortening this delay must wait. Tighter limits apply immediately.",
@@ -85,9 +139,22 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     mapOf("category" to "Category changes", "focus" to "Schedules and focus",
                         "exclude" to "Tracking exclusions").forEach { (key, label) ->
                         SettingToggle(label, ledger.active["protect:$key"] == "1") {
-                            viewModel.edit("protect:$key", if (it) "1" else "0")
+                            proposed = "protect:$key" to if (it) "1" else "0"
                         }
                     }
+                }
+            }
+            undo?.let { receipt ->
+                var remaining by remember(receipt.id) { mutableLongStateOf(receipt.untilElapsedMs - SystemClock.elapsedRealtime()) }
+                LaunchedEffect(receipt.id) {
+                    while (remaining > 0) {
+                        delay(250)
+                        remaining = receipt.untilElapsedMs - SystemClock.elapsedRealtime()
+                    }
+                }
+                if (remaining > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Undo available for ${(remaining + 999) / 1000}s", Modifier.weight(1f))
+                    TextButton(onClick = { viewModel.undo(receipt.id) }, enabled = !busy) { Text("Undo") }
                 }
             }
             if (ledger.pending.isNotEmpty()) Text("Scheduled changes", Modifier.padding(vertical = 12.dp),
@@ -110,21 +177,23 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             }
             }
             Section("Android access") {
-                SettingLink("Budget warnings", "60, 15, 5 and 1 minute remaining") {
+                WarningEditor(warnings, viewModel::setWarnings)
+                SettingLink("Notification settings", "Allow budget warnings") {
                     launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }
+                SettingLink("Usage access") { launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                SettingLink("Accessibility access") { launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 val samsung = Build.MANUFACTURER.equals("samsung", true)
                 SettingLink("Battery optimization", if (samsung) "Add Scaevo to Never sleeping apps under Background usage limits" else null) {
                     launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 }
-                SettingLink("Scaevo app info") {
-                    launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                }
             }
             Section("Local data") {
                 SettingLink("Save backup", "History, rules and theme", !busy) { backup.launch("Scaevo-${LocalDate.now()}.json") }
-                SettingLink("Import backup", "Add missing days only", !busy) { open.launch(arrayOf("application/json", "text/plain")) }
-                SettingLink("Export CSV", "Completed days by app", !busy) { csv.launch("Scaevo-${LocalDate.now()}.csv") }
+                SettingLink("Import JSON", "Add missing days only", !busy) { open.launch(arrayOf("application/json")) }
+            }
+            SettingLink("Scaevo app info") {
+                launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
             }
         }
     }
@@ -134,6 +203,44 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             confirmButton = { TextButton(onClick = { viewModel.restore(Uri.parse(uri)); restore = null }) { Text("Import") } },
             dismissButton = { TextButton(onClick = { restore = null }) { Text("Cancel") } })
     }
+    proposed?.let { (key, value) ->
+        val current = ledger.active[key] ?: "0"
+        AlertDialog(
+            onDismissRequest = { proposed = null },
+            title = { Text("Confirm protection change?") },
+            text = {
+                val label = when (key) {
+                    "delay" -> "Delay in days"
+                    "protect:focus" -> "Schedules, presets and Relax targets"
+                    "protect:exclude" -> "Tracking exclusions"
+                    else -> "Category changes"
+                }
+                fun describe(v: String) = if (key == "delay") v else if (v == "1") "On" else "Off"
+                val effect = when {
+                    current == value -> "This cancels the scheduled change."
+                    current.toInt() > value.toInt() -> "The current protection stays active for ${days * 24} hours."
+                    key in ledger.pending -> "This replaces a pending change and takes effect immediately."
+                    else -> "Applies immediately. Undo is available for 30 seconds, unless another rule changes first."
+                }
+                Text("$label: ${describe(current)} → ${describe(value)}.\n\n$effect")
+            },
+            confirmButton = { TextButton(onClick = { viewModel.edit(key, value); proposed = null }, enabled = !busy) { Text("Confirm") } },
+            dismissButton = { TextButton(onClick = { proposed = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun WarningEditor(warnings: List<Int>, save: (String) -> Boolean) {
+    var draft by remember(warnings) { mutableStateOf(warnings.joinToString(", ")) }
+    var invalid by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = draft, onValueChange = { draft = it; invalid = false },
+        label = { Text("Warning minutes remaining") },
+        supportingText = { Text(if (invalid) "Enter minutes from 1 to 1440, separated by commas." else "Saved: ${warnings.joinToString(", ")}") },
+        isError = invalid, modifier = Modifier.fillMaxWidth()
+    )
+    TextButton(onClick = { invalid = !save(draft) }) { Text("Save warnings") }
 }
 
 @Composable
@@ -162,6 +269,6 @@ private fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> 
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(enabled, null)
+        Switch(checked = enabled, onCheckedChange = update, modifier = Modifier.clearAndSetSemantics {})
     }
 }

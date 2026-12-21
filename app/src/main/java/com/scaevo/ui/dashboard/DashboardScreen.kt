@@ -2,147 +2,180 @@ package com.scaevo.ui.dashboard
 
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scaevo.blocking.AppBlockingAccessibilityService
-import com.scaevo.ui.components.HourlyBarChart
-import com.scaevo.ui.components.RankedApp
-import com.scaevo.ui.components.HourSeries
-import com.scaevo.ui.components.UsageMeter
-import com.scaevo.ui.components.categoryColor
+import com.scaevo.data.settings.weekStart
+import com.scaevo.ui.components.*
+import com.scaevo.ui.report.Period
+import com.scaevo.ui.report.Report
+import com.scaevo.ui.report.ReportRange
+import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.seriesColor
 import com.scaevo.ui.utils.formatDuration
-import java.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen(
-    viewModel: DashboardViewModel, onNavigateToReport: () -> Unit,
-    onNavigateToBlocklist: () -> Unit, onNavigateToAppDetail: (String) -> Unit,
-    onNavigateToSettings: () -> Unit
-) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (ReportRange, String) -> Unit) {
+    val appearance = LocalAppearance.current
     val connected by AppBlockingAccessibilityService.connected.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val day = state.day
-    val groups = remember(state) {
-        if (state.policy.categories.isEmpty()) emptyMap() else day?.apps.orEmpty().groupBy {
-            state.policy.categories[it.packageName].orEmpty()
-        }.entries.sortedByDescending { entry -> entry.value.sumOf { it.totalForegroundMs } }
-            .associate { it.key to it.value }
-    }
-    val order = remember(state.categories) { state.categories.keys.sorted() }
-    val series = groups.map { (id, members) ->
-        val values = remember(day, members) {
-            LongArray(24) { h -> members.sumOf { day?.snapshot?.byPackage?.get(it.packageName)?.get(h) ?: 0L } }
+    var lastDefault by rememberSaveable { mutableStateOf(appearance.weeklyLaunch) }
+    var weekly by rememberSaveable { mutableStateOf(appearance.weeklyLaunch) }
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(appearance.weeklyLaunch) {
+        if (lastDefault != appearance.weeklyLaunch) {
+            lastDefault = appearance.weeklyLaunch
+            weekly = lastDefault
+            selected = null
         }
-        id to HourSeries(state.categories[id] ?: "Other", values, categoryColor(order.indexOf(id)))
-    }.toMap()
+    }
+    var search by rememberSaveable { mutableStateOf("") }
+    var revision by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
+    val today = remember(revision) { LocalDate.now() }
+    val anchor = selected?.let { minOf(today, LocalDate.ofEpochDay(it)) } ?: today
+    val range = ReportRange.calendar(if (weekly) Period.Week else Period.Day, anchor, appearance.weekStart)
+    fun shift(n: Long) {
+        val next = range.shift(n)
+        if (next.start <= today && next.start.toEpochDay() >= 0)
+            selected = if (next.end >= today) null else next.start.toEpochDay()
+    }
+    var data by remember(range) { mutableStateOf<Report?>(null) }
+    var failed by remember(range) { mutableStateOf(false) }
+    LaunchedEffect(range, revision, settings.revision) {
+        failed = false
+        try { data = viewModel.load(range) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { failed = true; data = null }
+        val midnight = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        delay((midnight - System.currentTimeMillis()).coerceAtLeast(1L))
+        revision++
+    }
     val colors = MaterialTheme.colorScheme
-    Scaffold(topBar = {
-        TopAppBar(title = { Text("Today") }, actions = {
-            IconButton(onClick = viewModel::loadToday) { Icon(Icons.Outlined.Refresh, "Refresh usage") }
-            IconButton(onClick = onNavigateToSettings) { Icon(Icons.Outlined.Settings, "Settings") }
-        })
-    }) { inset ->
-        LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+    val date = remember { DateTimeFormatter.ofPattern("EEE, d MMM yyyy") }
+    val report = data
+    val query = search.trim()
+    val matches = remember(query, report) {
+        report?.apps.orEmpty().filter { it.appLabel.contains(query, true) || it.packageName.contains(query, true) }
+    }
+    val groups = remember(matches, report) {
+        if (report == null || report.groups.isEmpty()) emptyMap()
+        else matches.groupBy { report.policy.categories[it.packageName].orEmpty() }
+    }
+    val live = !weekly && range.start == today
+    val period = if (live) "today" else if (weekly) "week" else "day"
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Home", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+                IconButton(onClick = { revision++ }) { Icon(Icons.Outlined.Refresh, "Refresh usage") }
+            }
+            if (!connected) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                Text("Blocking disconnected · Check access", color = colors.error)
+            }
+            SegmentBar(listOf("Daily", "Weekly"), if (weekly) 1 else 0, Modifier.padding(vertical = 8.dp)) {
+                weekly = it == 1
+            }
+            Row(Modifier.fillMaxWidth().pointerInput(range, today) {
+                var distance = 0f
+                detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
+                    if (kotlin.math.abs(distance) > 48.dp.toPx()) shift(if (distance < 0) -1 else 1)
+                }) { _, delta -> distance += delta }
+            }, verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { shift(-1) }, enabled = range.shift(-1).start.toEpochDay() >= 0) {
+                    Icon(Icons.Default.ChevronLeft, "Previous $period")
+                }
+                TextButton(onClick = { selected = null }, modifier = Modifier.weight(1f)) {
+                    Text(if (!weekly) date.format(anchor) else "${date.format(range.start)} – ${date.format(minOf(today, range.end))}",
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                IconButton(onClick = { shift(1) }, enabled = range.end < today) {
+                    Icon(Icons.Default.ChevronRight, "Next $period")
+                }
+            }
+        }
+        if (failed) item { TextButton(onClick = { revision++ }) { Text("Usage unavailable · Retry") } }
+        else if (report == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        else if (report.days.size == report.missing && report.apps.isEmpty()) item {
+            Text("No records for this $period", color = colors.onSurfaceVariant)
+        } else {
             item {
-                AnimatedVisibility(!connected) {
-                    OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                        Text("Blocking disconnected · Check access", color = colors.error)
-                    }
+                Text(formatDuration(report.total), style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"))
+                val blocks = report.days.mapNotNull { it.blocks }.sum()
+                Text("${report.days.sumOf { it.unlocks ?: 0 }} unlocks   ·   ${report.apps.sumOf { it.launchCount }} opens   ·   $blocks blocks",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (report.missing > 0) Text("${report.missing} missing or partial days", color = colors.primary)
+                Spacer(Modifier.height(16.dp))
+                UsageGraph(report, weekly)
+                Row(Modifier.padding(top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Most used", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), label = { Text("Search apps") })
                 }
             }
-            if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            else if (day == null) item {
-                Text("Usage isn’t available right now.")
-                TextButton(onClick = viewModel::loadToday) { Text("Try again") }
-            } else {
-                val total = day.apps.sumOf { it.totalForegroundMs }
-                val asOf = Instant.ofEpochMilli(day.asOfMs).atZone(ZoneId.systemDefault())
-                item {
-                    Text(asOf.format(DateTimeFormatter.ofPattern("EEEE, d MMMM · HH:mm")),
-                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    AnimatedContent(formatDuration(total), label = "Daily total") {
-                        Text(it, Modifier.semantics { heading() }, style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Medium, letterSpacing = (-2).sp)
-                    }
-                    Text("${day.snapshot.unlocks} unlocks  ·  ${day.apps.sumOf { it.launchCount }} opens  ·  ${state.interventions} blocks",
-                        color = colors.onSurfaceVariant)
-                    Spacer(Modifier.height(24.dp))
-                    HourlyBarChart(remember(day) { day.snapshot.hourly() }, asOf.hour, series.values.toList())
-                    Spacer(Modifier.height(20.dp))
+            if (matches.isEmpty()) item { Text(if (query.isBlank()) "No apps recorded" else "No matching apps") }
+            if (report.groups.isEmpty()) items(matches, key = { it.packageName }) { app ->
+                RankedApp(app, report.total, limit = report.policy.limits[app.packageName]?.takeIf { live },
+                    color = seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
+            } else items(report.groups.keys.filter { it in groups }, key = { "group:$it" }) { id ->
+                val members = report.groups.getValue(id)
+                val label = settings.names[id] ?: "Other"
+                val color = seriesColor(id)
+                val limit = report.policy.limits[id]?.takeIf { live }
+                val actual = members.sumOf { it.totalForegroundMs }
+                val offset = if (limit != null && limit > 0) report.policy.spentFloors[id] ?: 0L else 0L
+                var expanded by rememberSaveable(id) { mutableStateOf(false) }
+                UsageMeter(label, actual, members.sumOf { it.launchCount }, report.total, limit, color, period,
+                    if (offset > 0) "Budget includes ${formatDuration(offset)} from former members" else null,
+                    expanded = expanded || query.isNotEmpty(), consumed = actual + offset) {
+                    if (query.isNotEmpty()) { search = ""; expanded = false } else expanded = !expanded
                 }
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = onNavigateToReport, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Reports") }
-                    Button(onClick = onNavigateToBlocklist, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Budgets") }
-                }
-            }
-            if (day != null) {
-                val total = day.apps.sumOf { it.totalForegroundMs }
-                val measured = day.apps.associate { it.packageName to it.totalForegroundMs }
-                item {
-                    Text(if (day.apps.isEmpty()) "No tracked activity yet" else if (groups.isEmpty()) "Most used" else "Categories",
-                        Modifier.padding(top = 28.dp, bottom = 4.dp).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge)
-                }
-                items(groups.keys.toList(), key = { "group:$it" }) { id ->
-                    val members = groups.getValue(id)
-                    val group = series.getValue(id)
-                    val limit = state.policy.limits[id]
-                    val actual = group.values.sum()
-                    val spent = if (limit != null && limit > 0) state.policy.consumed(id, measured) else actual
-                    var expanded by rememberSaveable(id) { mutableStateOf(false) }
-                    UsageMeter(group.label, spent, members.sumOf { it.launchCount }, total, limit, group.color, "today",
-                        if (spent != actual) "Includes ${formatDuration(spent - actual)} used by former members" else null,
-                        expanded = expanded) { expanded = !expanded }
-                    AnimatedVisibility(expanded) {
-                        Column(Modifier.padding(start = 20.dp)) {
-                            members.forEach { app ->
-                                val own = state.policy.limits[app.packageName]
-                                val remaining = limit?.let { it * 60_000L - spent }
+                AnimatedVisibility(visible = expanded || query.isNotEmpty()) {
+                    Column(Modifier.padding(start = 12.dp)) {
+                        groups[id].orEmpty().forEach { app ->
+                            key(app.packageName) {
+                                val own = report.policy.limits[app.packageName]?.takeIf { live }
+                                val left = limit?.let { it * 60_000L - actual - offset }
                                 val detail = when {
                                     limit == 0 -> "Category blocked"
-                                    remaining == null -> null
-                                    remaining <= 0L -> "Shared limit reached"
-                                    own == null || remaining < own * 60_000L - app.totalForegroundMs ->
-                                        "${formatDuration(remaining)} left in ${group.label}"
+                                    left == null -> null
+                                    left <= 0 -> "Shared limit reached"
+                                    own == null || left < own * 60_000L - app.totalForegroundMs -> "${formatDuration(left)} left in $label"
                                     else -> null
                                 }
-                                RankedApp(app, total, detail, own, group.color, "today") { onNavigateToAppDetail(app.packageName) }
+                                RankedApp(app, report.total, detail, own, color, period) {
+                                    onNavigateToAppDetail(range, app.packageName)
+                                }
                             }
                         }
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
                 }
-                if (groups.isEmpty()) items(day.apps, key = { it.packageName }) { app ->
-                    val decision = state.policy.evaluate(app.packageName,
-                        Instant.ofEpochMilli(day.asOfMs).atZone(ZoneId.systemDefault()), measured)
-                    val detail = if (decision.blocked) decision.reason else decision.remainingMs?.let { "${formatDuration(it)} left" }
-                    RankedApp(app, total, detail, state.policy.limits[app.packageName], period = "today") {
-                        onNavigateToAppDetail(app.packageName)
-                    }
-                }
+                HorizontalDivider(color = colors.outlineVariant)
             }
         }
     }

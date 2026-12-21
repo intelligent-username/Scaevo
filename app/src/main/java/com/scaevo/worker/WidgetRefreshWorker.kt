@@ -22,7 +22,7 @@ class WidgetRefreshWorker @AssistedInject constructor(
         val day = try { repository.readDay() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { null }
-        UsageWidgetReceiver.update(applicationContext, ids, day, settings.darkModeEnabled.value)
+        UsageWidgetReceiver.update(applicationContext, ids, day, settings.darkModeEnabled.value, settings.appearance.value)
         return Result.success()
     }
 

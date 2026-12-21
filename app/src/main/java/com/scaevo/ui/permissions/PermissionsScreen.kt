@@ -69,7 +69,7 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
             }
         }
         Text("Optional", style = MaterialTheme.typography.titleLarge)
-        Access("Budget warnings", "Get alerts at 60, 15, 5 and 1 minute left.", alerts) {
+        Access("Budget warnings", "Receive alerts at the intervals chosen in Settings.", alerts) {
             if (Build.VERSION.SDK_INT >= 33 && !requested) {
                 requested = true
                 permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)

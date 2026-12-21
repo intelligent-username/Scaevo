@@ -14,6 +14,9 @@ import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationCompat
 import com.scaevo.R
 import com.scaevo.data.usage.UsageStatsHelper
+import com.scaevo.data.settings.UserSettingsRepository
+import com.scaevo.focus.BankMode
+import com.scaevo.focus.BankStore
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import dagger.hilt.EntryPoint
@@ -45,6 +48,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
     private val rules by lazy { entryPoint.ruleStore() }
     private val usageStatsHelper by lazy { entryPoint.usageStatsHelper() }
+    private val bank by lazy { entryPoint.bankStore() }
+    private val preferences by lazy { entryPoint.userSettingsRepository() }
     private val history by lazy { getSharedPreferences("interventions", MODE_PRIVATE) }
 
     private var connection: CoroutineScope? = null
@@ -52,12 +57,20 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var observedPackage: String? = null
     private var lastWindowTime = 0L
     private val scanLock = Mutex()
+    private val unlockReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (awake()) evaluateWindow()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         disconnect()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         connection = scope
+        androidx.core.content.ContextCompat.registerReceiver(this, unlockReceiver,
+            android.content.IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_ON) },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         try {
             BlockingForegroundService.start(applicationContext)
         } catch (error: IllegalStateException) {
@@ -88,6 +101,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        scope.launch { bank.state.collectLatest { evaluateWindow() } }
+        scope.launch { preferences.warningMinutes.collectLatest { evaluateWindow() } }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -95,6 +110,10 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (event.eventTime < lastWindowTime) return
         lastWindowTime = event.eventTime
         val target = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        if (target == "com.android.systemui" || target == "android") {
+            if (awake()) evaluateWindow()
+            return
+        }
         if (target == observedPackage && decision?.isActive == true) return
         observedPackage = target
         evaluateWindow()
@@ -117,37 +136,43 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         val targets = setOfNotNull(target, policy.categories[target])
         val timed = targets.any { it in policy.limits }
         val scheduled = policy.schedules.any { it.target in targets }
-        if (!timed && !scheduled && policy.focus?.targets?.any { it in targets } != true) return
+        val relax = policy.requiresRelax(target)
+        if (!timed && !scheduled && !relax && policy.focus?.targets?.any { it in targets } != true) return
         if (essential(target)) return
         decision = scope.launch {
             while (isActive && observedPackage == target && settings == rules.state.value) {
                 if (!awake()) {
-                    observedPackage = null
                     return@launch
                 }
                 val now = ZonedDateTime.now()
                 val current = settings.policy(now.toLocalDate())
                 val preliminary = current.evaluate(target, now, emptyMap())
-                val result = if (!preliminary.blocked && preliminary.remainingMs != null) {
+                val base = if (!preliminary.blocked && preliminary.remainingMs != null) {
                     current.evaluate(target, now, usageToday(now))
                 } else preliminary
+                val live = bank.projected()
+                val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
+                val result = current.gateRelax(target, base, available)
                 if (result.blocked) {
-                    redirect(target, settings, result)
+                    redirect(target, settings, base)
                     return@launch
                 }
                 val remaining = result.remainingMs
-                if (remaining == null && !scheduled) return@launch
+                if (remaining == null && !scheduled && !relax) return@launch
                 val boundary = now.withSecond(0).withNano(0).plusMinutes(1).toInstant().toEpochMilli()
                 var deadline = boundary
                 if (remaining != null) {
                     val budget = result.target ?: return@launch
                     val cap = current.limits.getValue(budget)
-                    val thresholds = listOf(60, 15, 5, 1).filter { it < cap }
+                    val thresholds = preferences.warningMinutes.value.filter { it < cap }
                     thresholds.lastOrNull { remaining <= it * 60_000L }?.let {
                         warn(budget, settings.names[budget] ?: usageStatsHelper.getAppLabel(target), it)
                     }
                     val next = thresholds.firstOrNull { it * 60_000L < remaining } ?: 0
                     deadline = minOf(deadline, now.toInstant().toEpochMilli() + remaining - next * 60_000L)
+                }
+                if (relax && available) {
+                    deadline = minOf(deadline, now.toInstant().toEpochMilli() + live.balanceMs)
                 }
                 if (remaining != null) deadline = minOf(deadline, now.toInstant().toEpochMilli() + 15_000L)
                 delay((deadline - System.currentTimeMillis()).coerceAtLeast(250L))
@@ -175,10 +200,14 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             }
         }
 
-    private suspend fun redirect(target: String, settings: RuleSettings, result: BudgetPolicy.Decision) {
+    private suspend fun redirect(target: String, settings: RuleSettings, base: BudgetPolicy.Decision) {
         repeat(3) { attempt ->
             if (attempt > 0) delay(200)
             if (!awake() || target != observedPackage || settings != rules.state.value || essential(target)) return
+            val live = bank.projected()
+            val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
+            val result = settings.policy().gateRelax(target, base, available)
+            if (!result.blocked) return
             if (performGlobalAction(GLOBAL_ACTION_HOME)) {
                 observedPackage = null
                 val key = LocalDate.now().toString()
@@ -233,6 +262,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
+        if (connection != null) unregisterReceiver(unlockReceiver)
         connection?.cancel()
         connection = null
         decision = null
@@ -255,5 +285,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     interface BlockingServiceEntryPoint {
         fun ruleStore(): RuleStore
         fun usageStatsHelper(): UsageStatsHelper
+        fun bankStore(): BankStore
+        fun userSettingsRepository(): UserSettingsRepository
     }
 }

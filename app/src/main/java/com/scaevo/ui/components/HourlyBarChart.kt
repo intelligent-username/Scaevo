@@ -21,7 +21,15 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.seriesColor
+import com.scaevo.data.settings.DensityMode
+import com.scaevo.data.settings.MainGraph
+import com.scaevo.ui.report.Report
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
@@ -39,59 +47,155 @@ import kotlin.math.roundToInt
 data class HourSeries(val label: String, val values: LongArray, val color: Color)
 
 @Composable
-fun categoryColor(index: Int): Color {
-    val dark = MaterialTheme.colorScheme.background.luminance() < .5f
-    val colors = if (dark) listOf(0xFFB7A0FF, 0xFF56D6B0, 0xFFFFB879, 0xFF81C7FF, 0xFFF49DB1)
-        else listOf(0xFF7141BE, 0xFF00745C, 0xFFA04A0B, 0xFF1865A3, 0xFFB33960)
-    return if (index < 0) MaterialTheme.colorScheme.onSurfaceVariant else Color(colors[index % colors.size])
+fun UsageGraph(data: Report, weekly: Boolean) {
+    val appearance = LocalAppearance.current
+    val colors = MaterialTheme.colorScheme
+    val day = data.days.singleOrNull()
+    val groups = remember(data) {
+        data.groups.ifEmpty {
+            data.apps.withIndex().groupBy({ if (it.index < 5) it.value.packageName else "" }, { it.value })
+        }
+    }
+    val names = remember(data) { if (data.groups.isEmpty()) data.apps.associate { it.packageName to it.appLabel } else data.settings.names }
+    if (data.total == 0L) {
+        Text(if (data.missing == data.days.size) "No recorded usage data" else "No tracked time", color = colors.onSurfaceVariant)
+        return
+    }
+    if (appearance.graph == MainGraph.Ring) {
+        val slices = groups.map { (id, apps) ->
+            HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }), seriesColor(id))
+        }
+        val reveal = remember(data) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
+        LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 360)) }
+        Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Canvas(Modifier.weight(1f).aspectRatio(1f)) {
+                val stroke = size.minDimension * .105f
+                val inset = Offset(stroke, stroke)
+                val bounds = Size(size.width - 2 * stroke, size.height - 2 * stroke)
+                var start = -90f
+                for (slice in slices) {
+                    val angle = 360f * slice.values[0] / data.total
+                    drawArc(slice.color, start, (angle - minOf(1.8f, angle * .1f)) * reveal.value,
+                        false, inset, bounds, style = Stroke(stroke))
+                    start += angle * reveal.value
+                }
+            }
+            Column(Modifier.weight(1.25f)) {
+                slices.forEach { group ->
+                    Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
+                        Text(group.label, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                        Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+        return
+    }
+    if (!weekly && day?.bins == null) {
+        Text("Hourly data unavailable", color = colors.onSurfaceVariant)
+        return
+    }
+    val labels = remember(data, weekly) {
+        if (weekly) data.days.map { it.date.format(DateTimeFormatter.ofPattern("EEE")) }
+        else List(24) { "%02d".format(it) }
+    }
+    val values = remember(data, weekly) {
+        val result = groups.keys.associateWith { LongArray(labels.size) }
+        data.days.forEachIndexed { i, record ->
+            for (app in record.apps) {
+                val category = if (data.groups.isEmpty()) app.packageName.takeIf { it in result }
+                    else data.policy.categories[app.packageName]
+                val bucket = result[category.orEmpty()] ?: continue
+                if (weekly) bucket[i] += app.totalForegroundMs
+                else record.bins?.get(app.packageName)?.let { hours ->
+                    for (h in hours.indices) bucket[h] += hours[h]
+                }
+            }
+        }
+        result
+    }
+    val series = values.map { (id, bins) ->
+        HourSeries(names[id] ?: "Other", bins, seriesColor(id))
+    }
+    val totals = remember(values) { LongArray(labels.size) { i -> values.values.sumOf { it[i] } } }
+    val live = !weekly && day?.live == true
+    val last = if (live) LocalTime.now().hour else labels.lastIndex
+    val first = if (live) totals.indexOfFirst { it > 0 }.coerceIn(0, last) else 0
+    HourlyBarChart(totals, last, series, first, labels, weekly,
+        if (weekly) data.days.indices.filter { data.days[it].unlocks == null }.toSet() else emptySet())
 }
 
 @Composable
-fun HourlyBarChart(hours: LongArray, last: Int = 23, series: List<HourSeries> = emptyList()) {
+private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>, first: Int,
+                           labels: List<String>, weekly: Boolean, missing: Set<Int>) {
     val colors = MaterialTheme.colorScheme
-    val peak = (0..last).maxBy { hours[it] }
+    val appearance = LocalAppearance.current
+    val count = last - first + 1
+    val peak = (first..last).maxBy { hours[it] }
     var hour by remember(hours, last) { mutableIntStateOf(peak) }
-    val reveal = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { reveal.animateTo(1f, tween(320)) }
-    val label = "%02d:00 · %s".format(hour, formatDuration(hours[hour]))
+    val reveal = remember(hours) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
+    LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 320)) }
+    val unit = if (weekly) "day" else "hour"
+    val label = labels[hour] + (if (weekly) "" else ":00") + " · " +
+        if (hour in missing) "Missing" else formatDuration(hours[hour])
     val breakdown = series.filter { it.values[hour] > 0 }.joinToString(", ") {
         "${it.label} ${formatDuration(it.values[hour])}"
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(if (hour == peak && hours[peak] > 0) "Peak hour" else "Hourly usage",
+                Text(if (hour == peak && hours[peak] > 0) "Peak $unit" else if (weekly) "Daily usage" else "Hourly usage",
                     style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-                AnimatedContent(label, label = "Selected hour") { Text(it, style = MaterialTheme.typography.titleMedium) }
+                Text(label, style = MaterialTheme.typography.bodySmall)
             }
-            IconButton(onClick = { hour = (hour - 1).coerceAtLeast(0) }, enabled = hour > 0) {
-                Icon(Icons.Default.ChevronLeft, "Previous hour")
+            IconButton(onClick = { hour = (hour - 1).coerceAtLeast(first) }, enabled = hour > first) {
+                Icon(Icons.Default.ChevronLeft, "Previous $unit")
             }
             IconButton(onClick = { hour = (hour + 1).coerceAtMost(last) }, enabled = hour < last) {
-                Icon(Icons.Default.ChevronRight, "Next hour")
+                Icon(Icons.Default.ChevronRight, "Next $unit")
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(112.dp).padding(vertical = 8.dp)
+        val strip = Modifier.fillMaxWidth()
             .semantics {
-                contentDescription = "Hourly usage"
+                contentDescription = "Usage by $unit"
                 stateDescription = "$label $breakdown"
-                progressBarRangeInfo = ProgressBarRangeInfo(hour.toFloat(), 0f..last.toFloat(), (last - 1).coerceAtLeast(0))
-                setProgress { hour = it.roundToInt().coerceIn(0, last); true }
+                progressBarRangeInfo = ProgressBarRangeInfo(hour.toFloat(), first.toFloat()..last.toFloat(), (count - 2).coerceAtLeast(0))
+                setProgress { hour = it.roundToInt().coerceIn(first, last); true }
             }
-            .pointerInput(last) { detectTapGestures { hour = (it.x * 24 / size.width).toInt().coerceIn(0, last) } }
-            .pointerInput(last) {
+            .pointerInput(hours, first, last) { detectTapGestures { hour = first + (it.x * count / size.width).toInt().coerceIn(0, count - 1) } }
+            .pointerInput(hours, first, last) {
                 detectHorizontalDragGestures { change, _ ->
-                    hour = (change.position.x * 24 / size.width).toInt().coerceIn(0, last)
+                    hour = first + (change.position.x * count / size.width).toInt().coerceIn(0, count - 1)
                 }
-            }) {
-            val step = size.width / 24
+            }
+        if (appearance.graph == MainGraph.Ribbon) {
+            for (group in series) {
+                Row {
+                    Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Text(if (hour in missing) "Missing" else formatDuration(group.values[hour]), style = MaterialTheme.typography.labelLarge)
+                }
+                Canvas(strip.height(48.dp).padding(vertical = 8.dp)) {
+                    val step = size.width / count
+                    for (i in first..last) {
+                        val x = step * (i - first)
+                        val alpha = .1f + .9f * group.values[i] / hours[peak].coerceAtLeast(1)
+                        if (i !in missing) drawRoundRect(group.color.copy(alpha = alpha.coerceIn(0f, 1f) * reveal.value),
+                            Offset(x + 1, 0f), Size(step - 2, size.height), CornerRadius(4.dp.toPx()))
+                        if (i == hour) drawRect(colors.onSurface, Offset(x, 0f), Size(step, size.height), style = Stroke(1.dp.toPx()))
+                    }
+                }
+            }
+        } else Canvas(strip.height(216.dp).padding(vertical = 8.dp)) {
+            val step = size.width / count
             drawLine(colors.outlineVariant, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx())
-            val scale = hours[peak].coerceAtLeast(3_600_000L)
-            for (i in 0..23) {
-                val x = step * (i + .14f)
+            val scale = hours[peak].coerceAtLeast(1L)
+            for (i in first..last) {
+                val x = step * (i - first + .1f)
+                if (i in missing) continue
                 val h = (size.height * hours[i] / scale * reveal.value).coerceAtLeast(2.dp.toPx())
-                val radius = CornerRadius(step * .18f)
-                if (i == hour) drawRoundRect(colors.primaryContainer, Offset(x, 0f), Size(step * .72f, size.height), radius)
+                val radius = CornerRadius(minOf(step * .18f, 6.dp.toPx()))
+                if (i == hour) drawRoundRect(colors.primaryContainer, Offset(x, 0f), Size(step * .8f, size.height), radius)
                 val ink = when {
                     i > last -> colors.surfaceVariant
                     i == hour -> colors.primary
@@ -105,19 +209,18 @@ fun HourlyBarChart(hours: LongArray, last: Int = 23, series: List<HourSeries> = 
                     for (group in series) {
                         val height = h * group.values[i] / hours[i]
                         bottom -= height
-                        if (height > 0f) drawRect(group.color, Offset(x, bottom), Size(step * .72f, height))
+                        if (height > 0f) drawRect(group.color, Offset(x, bottom), Size(step * .8f, height))
                     }
                 }
-                if (i == hour) drawCircle(colors.onSurface, 2.dp.toPx(), Offset(x + step * .36f, -4.dp.toPx()))
+                if (i == hour) drawCircle(colors.onSurface, 2.dp.toPx(), Offset(x + step * .4f, -4.dp.toPx()))
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            listOf("00", "06", "12", "18", "24").forEach {
-                Text(it, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            val ticks = if (count <= 7) (first..last).toList() else List(5) { first + it * (count - 1) / 4 }
+            ticks.forEach {
+                Text(if (it in missing) "—" else labels[it], style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
         }
-        if (series.isNotEmpty()) Text(breakdown.ifEmpty { "No tracked usage" },
-            Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
 }
 
@@ -131,27 +234,33 @@ fun RankedApp(app: DailyUsageStat, total: Long, extra: String? = null,
 
 @Composable
 fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, color: Color, period: String,
-    extra: String?, pkg: String? = null, expanded: Boolean = false, open: () -> Unit) {
+    extra: String?, pkg: String? = null, expanded: Boolean = false, consumed: Long = used, open: () -> Unit) {
     val cap = limit?.takeIf { it > 0 }?.times(60_000L)
-    val ratio = used.toFloat() / (cap ?: total).coerceAtLeast(1)
+    val appearance = LocalAppearance.current
+    val ratio = consumed.toFloat() / (cap ?: total).coerceAtLeast(1)
     val share = ratio.coerceIn(0f, 1f)
-    val progress by animateFloatAsState(share, tween(260), label = "Time share")
+    val progress by animateFloatAsState(share, tween(if (appearance.reducedMotion) 0 else 260), label = "Time share")
     val colors = MaterialTheme.colorScheme
     val action = if (pkg != null) "Show usage" else if (expanded) "Hide apps" else "Show apps"
-    Column(Modifier.fillMaxWidth().clickable(onClickLabel = action, onClick = open).padding(vertical = 20.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = action, onClick = open)
+        .padding(vertical = if (appearance.density == DensityMode.Compact) 10.dp else 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (pkg != null) InstalledIcon(pkg)
             else Box(Modifier.size(12.dp).background(color, RoundedCornerShape(4.dp)))
-            Spacer(Modifier.width(8.dp))
-            Text(name, Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.titleMedium)
-            if (pkg == null) Text(if (expanded) "Hide apps" else "Apps", Modifier.padding(end = 12.dp),
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth()) {
+            Text(name, Modifier.weight(1f).alignByBaseline().padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
+            if (pkg == null) Text(if (expanded) "Hide" else "Apps", Modifier.alignByBaseline().padding(end = 12.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            Text(formatDuration(used), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+            Text(formatDuration(used), Modifier.alignByBaseline(), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
         }
         val percent = if (ratio in 0f..0.00499f && ratio > 0) "<1%" else "${(ratio * 100).roundToInt()}%"
         val basis = if (limit == 0) "Always blocked" else "$percent of ${cap?.let(::formatDuration) ?: period}"
         Text("$basis · $opens opens", Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.End,
             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
+        }
         if (limit != 0) LinearProgressIndicator(progress = { progress }, color = color,
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(6.dp).clearAndSetSemantics {},
             trackColor = colors.surfaceVariant)
@@ -163,16 +272,19 @@ fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, c
 private val iconCache = LruCache<String, ImageBitmap>(96)
 
 @Composable
-fun InstalledIcon(pkg: String) {
+fun InstalledIcon(pkg: String, size: Dp = 48.dp) {
     val context = LocalContext.current.applicationContext
-    val size = with(LocalDensity.current) { MaterialTheme.typography.titleMedium.fontSize.toDp() }
     val pixels = with(LocalDensity.current) { size.roundToPx().coerceIn(1, 160) }
     val key = "$pkg:$pixels"
-    val icon by produceState<ImageBitmap?>(iconCache.get(key), key) {
-        value = iconCache.get(key) ?: withContext(Dispatchers.IO) {
+    var icon by remember(key) { mutableStateOf<ImageBitmap?>(iconCache.get(key)) }
+    LaunchedEffect(key) {
+        if (icon == null) icon = withContext(Dispatchers.IO) {
             runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(pixels, pixels).asImageBitmap() }
                 .getOrNull()?.also { iconCache.put(key, it) }
         }
     }
-    Box(Modifier.size(size)) { icon?.let { Image(it, null, Modifier.fillMaxSize()) } }
+    Box(Modifier.size(size).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center) {
+        icon?.let { Image(it, null, Modifier.fillMaxSize()) } ?: Text(pkg.substringAfterLast('.').take(1).uppercase())
+    }
 }

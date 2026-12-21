@@ -29,6 +29,9 @@ internal class UsageTimeline(
     private var locked = false
     private var unlocks = 0
     private var observed = false
+    private var cachedStart = Long.MAX_VALUE
+    private var cachedEnd = Long.MIN_VALUE
+    private var cachedHour = 0
 
     fun observe(time: Long) {
         if (time >= start && time < end) observed = true
@@ -100,11 +103,16 @@ internal class UsageTimeline(
         if (cursor >= stop) return
         val buckets = hours.getOrPut(pkg) { LongArray(24) }
         while (cursor < stop) {
-            val local = Instant.ofEpochMilli(cursor).atZone(zone)
-            val boundary = local.withMinute(0).withSecond(0).withNano(0)
-                .plusHours(1).toInstant().toEpochMilli()
-            val until = minOf(stop, boundary)
-            buckets[local.hour] += until - cursor
+            // Frequent app switches usually fall in the same local hour.
+            if (cursor < cachedStart || cursor >= cachedEnd) {
+                val local = Instant.ofEpochMilli(cursor).atZone(zone)
+                cachedStart = cursor
+                cachedHour = local.hour
+                cachedEnd = local.withMinute(0).withSecond(0).withNano(0)
+                    .plusHours(1).toInstant().toEpochMilli()
+            }
+            val until = minOf(stop, cachedEnd)
+            buckets[cachedHour] += until - cursor
             cursor = until
         }
     }

@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scaevo.blocking.AppBlockingAccessibilityService
 import com.scaevo.blocking.RuleStore
+import com.scaevo.blocking.suggestedCategory
 import com.scaevo.data.usage.UsageStatsHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -69,7 +70,7 @@ class BlocklistViewModel @Inject constructor(
         }
         apps.value = installed.associate { it.pkg to it.label }
         suggestions.value = installed.mapNotNull { (pkg, _, category) ->
-            val title = when (category) {
+            val title = suggestedCategory(pkg) ?: when (category) {
                 ApplicationInfo.CATEGORY_GAME -> "Games"
                 ApplicationInfo.CATEGORY_SOCIAL -> "Social"
                 ApplicationInfo.CATEGORY_VIDEO -> "Video"
@@ -85,16 +86,11 @@ class BlocklistViewModel @Inject constructor(
     }
 
     fun suggest() {
-        val changes = mutableMapOf<String, String?>()
-        val current = settings.value
-        suggestions.value.forEach { (pkg, title) ->
-            if ("category:$pkg" !in current.ledger.active) {
-                val id = current.names.entries.firstOrNull { it.value == title }?.key ?: "@auto$title"
-                if (id !in current.names) changes["name:$id"] = title
-                changes["category:$pkg"] = id
-            }
+        runAction {
+            val before = settings.value
+            val saved = rules.applySuggestions(suggestions.value)
+            feedback.value = if (saved.ledger == before.ledger) "No new suggestions" else "Saved"
         }
-        if (changes.isEmpty()) feedback.value = "No new suggestions" else save(changes)
     }
 
     fun save(changes: Map<String, String?>) {

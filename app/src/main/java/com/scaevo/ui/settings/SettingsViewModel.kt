@@ -9,6 +9,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import com.scaevo.data.settings.UserSettingsRepository
+import com.scaevo.data.settings.Appearance
+import com.scaevo.data.settings.parseWarnings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
@@ -19,7 +21,10 @@ class SettingsViewModel @Inject constructor(
     private val files: LocalFiles
 ) : ViewModel() {
     val darkModeEnabled = settingsRepository.darkModeEnabled
+    val appearance = settingsRepository.appearance
+    val warningMinutes = settingsRepository.warningMinutes
     val settings = rules.state
+    val undo = rules.undo
     val message = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
 
@@ -27,13 +32,21 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setDarkModeEnabled(enabled)
     }
 
+    fun setAppearance(value: Appearance) = settingsRepository.setAppearance(value)
+    fun setWarnings(value: String): Boolean {
+        val parsed = parseWarnings(value) ?: return false
+        settingsRepository.setWarningMinutes(parsed)
+        return true
+    }
+
     fun edit(key: String, value: String) = perform {
-        val saved = rules.edit(key, value)
+        val saved = rules.editProtection(key, value)
         if (key in saved.ledger.pending) "Change scheduled" else "Saved"
     }
 
     fun cancel(key: String) = perform { rules.cancel(key); "Change cancelled" }
-    fun export(uri: Uri, csv: Boolean) = perform { files.export(uri, csv) }
+    fun undo(id: Long) = perform { if (rules.undoProtection(id)) "Protection restored" else "Undo expired" }
+    fun export(uri: Uri) = perform { files.export(uri) }
     fun restore(uri: Uri) = perform { files.restore(uri) }
 
     private fun perform(action: suspend () -> String) {

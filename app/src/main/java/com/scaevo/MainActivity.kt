@@ -35,8 +35,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val darkTheme = userSettingsRepository.darkModeEnabled
                 .collectAsStateWithLifecycle().value
+            val appearance = userSettingsRepository.appearance.collectAsStateWithLifecycle().value
 
-            AppTheme(darkTheme = darkTheme) {
+            AppTheme(darkTheme = darkTheme, appearance = appearance) {
                 Surface {
                     AppNavGraph(shortcut.value) {
                         intent.removeExtra("shortcut")

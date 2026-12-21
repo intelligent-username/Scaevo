@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.scaevo.blocking.*
 import java.time.DayOfWeek
@@ -31,7 +32,7 @@ import java.util.UUID
 @Composable
 internal fun RuleEditor(
     editor: String, settings: RuleSettings, apps: Map<String, String>,
-    close: () -> Unit, save: (Map<String, String?>) -> Unit
+    close: () -> Unit, save: (Map<String, String?>) -> Unit, suggested: List<String> = emptyList()
 ) {
     val kind = editor.substringBefore(':')
     val id = editor.substringAfter(':', "")
@@ -40,6 +41,7 @@ internal fun RuleEditor(
     val focus = kind == "preset"
     val window = kind == "window"
     val category = kind == "name"
+    val members = kind == "members"
     val preset = settings.presets[id]
     val schedule = settings.ledger.active[editor]?.takeIf { window }?.let(::decodeWindow)
     val initial = policy.limits[id]
@@ -60,18 +62,23 @@ internal fun RuleEditor(
     }
     var start by rememberSaveable(editor) { mutableIntStateOf(schedule?.startMinute ?: 540) }
     var end by rememberSaveable(editor) { mutableIntStateOf(schedule?.endMinute ?: 1020) }
-    var search by rememberSaveable(editor) { mutableStateOf("") }
+    var memberSelection by rememberSaveable(editor) {
+        mutableStateOf(policy.categories.filterValues { it == id }.keys.toList() + suggested)
+    }
+    var moveDraft by remember(editor) { mutableStateOf<Map<String, String?>?>(null) }
     val validMinutes = (minutes.toIntOrNull() ?: 0) in 1..1440
     val valid = when {
         focus -> title.isNotBlank() && validMinutes && selected.isNotEmpty()
         window -> days.isNotEmpty() && selected.isNotEmpty()
         category -> title.isNotBlank()
+        members -> true
         else -> mode != "Daily" || validMinutes
     }
     val heading = when {
         focus -> "Focus preset"
         window -> "Block window"
         category -> "Category"
+        members -> settings.names[id] ?: id
         else -> targetNames[id] ?: id
     }
     AlertDialog(
@@ -80,9 +87,16 @@ internal fun RuleEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (category || focus) {
-                    OutlinedTextField(title, { title = it.take(60) }, singleLine = true, label = { Text("Name") })
+                    OutlinedTextField(title, { title = it.take(60) }, singleLine = true, label = { Text("Name") },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
                 }
-                if (!category && !focus && !window) {
+                if (members) {
+                    if (suggested.isNotEmpty()) Text("Review the suggested Finance apps before saving.")
+                    TargetPicker(emptyMap(), apps, memberSelection.toSet(), false) {
+                        memberSelection = it.toList()
+                    }
+                }
+                if (!category && !members && !focus && !window) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("None", "Daily", "Block").forEach {
                             FilterChip(mode == it, { mode = it }, { Text(it) })
@@ -90,7 +104,7 @@ internal fun RuleEditor(
                     }
                     if (mode == "Block") Text("Always blocked", color = MaterialTheme.colorScheme.error)
                 }
-                if (focus || mode == "Daily" && !category && !window) {
+                if (focus || mode == "Daily" && !category && !members && !window) {
                     OutlinedTextField(minutes, { minutes = it.filter(Char::isDigit).take(4) },
                         singleLine = true, label = { Text("Minutes (1–1440)") },
                         isError = !validMinutes,
@@ -120,28 +134,7 @@ internal fun RuleEditor(
                     }
                 }
                 if (focus || window) {
-                    OutlinedTextField(search, { search = it }, singleLine = true,
-                        label = { Text(if (focus) "Apps or categories · ${selected.size}" else "App or category") })
-                    val sections = remember(settings, apps, search) {
-                        listOf("Categories" to settings.names, "Apps" to apps).map { (label, values) ->
-                            label to values.entries.filter { it.value.contains(search, true) }
-                        }
-                    }
-                    LazyColumn(Modifier.height(260.dp)) {
-                        sections.forEach { (label, entries) ->
-                            if (entries.isNotEmpty()) item {
-                                Text(label, Modifier.padding(top = 16.dp, bottom = 8.dp),
-                                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                HorizontalDivider()
-                            }
-                            items(entries, key = { it.key }) { (key, name) ->
-                                Choice(name, key in selected) {
-                                    selected = if (window) listOf(key) else if (key in selected) selected - key else selected + key
-                                }
-                            }
-                        }
-                        if (sections.all { it.second.isEmpty() }) item { Text("No matches") }
-                    }
+                    TargetPicker(settings.names, apps, selected.toSet(), window) { selected = it.toList() }
                 }
                 if (settings.ledger.delayDays > 0) Text("Protected changes wait ${settings.ledger.delayDays * 24} hours")
             }
@@ -151,8 +144,9 @@ internal fun RuleEditor(
                 val key = id.ifBlank { (if (category) "@" else "") + UUID.randomUUID() }
                 val edits = mutableMapOf<String, String?>()
                 when {
-                    category -> edits["name:$key"] = title.trim()
-                    focus -> edits["preset:$key"] = FocusPreset(title.trim(), minutes.toInt(), selected.toSet()).encode()
+                    members -> memberEdits(id, apps, policy.categories, memberSelection.toSet()).let(edits::putAll)
+                    category -> edits["name:$key"] = displayName(title)
+                    focus -> edits["preset:$key"] = FocusPreset(displayName(title), minutes.toInt(), selected.toSet()).encode()
                     window -> edits["window:$key"] = WindowRule(selected.first(), days.toSet(), start, end).encode()
                     else -> {
                         val cap = when (mode) { "None" -> null; "Block" -> "0"; else -> minutes.toInt().toString() }
@@ -163,13 +157,36 @@ internal fun RuleEditor(
                         }
                     }
                 }
-                save(edits)
-                close()
+                if (edits.keys.any { it.startsWith("category:") && it.substringAfter(':') in policy.categories }) {
+                    moveDraft = edits
+                } else {
+                    if (edits.isNotEmpty()) save(edits)
+                    close()
+                }
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } }
     )
+    moveDraft?.let { changes -> AlertDialog(
+        onDismissRequest = { moveDraft = null },
+        title = { Text("Change category membership?") },
+        text = { Text("Existing assignments will change. Protected moves may be scheduled.") },
+        confirmButton = { TextButton(onClick = {
+            save(changes)
+            moveDraft = null
+            close()
+        }) { Text("Move") } },
+        dismissButton = { TextButton(onClick = { moveDraft = null }) { Text("Cancel") } }
+    ) }
 }
+
+private fun memberEdits(id: String, apps: Map<String, String>, categories: Map<String, String>,
+                        selected: Set<String>): Map<String, String?> =
+    apps.keys.mapNotNull { pkg ->
+        val old = categories[pkg]
+        val next = if (pkg in selected) id else if (old == id) null else old
+        if (next != old) "category:$pkg" to next else null
+    }.toMap()
 
 @Composable
 private fun Choice(label: String, selected: Boolean, select: () -> Unit) {

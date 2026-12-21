@@ -41,21 +41,26 @@ data class RuleSettings(
     val focus: FocusSession? = null,
     val offsets: Map<String, Long> = emptyMap(),
     val offsetDay: Long = 0,
-    val seeded: Boolean = false
+    val seeded: Boolean = false,
+    val revision: Long = 0
 ) {
-    val names get() = ledger.active.section("name")
-    val presets get() = ledger.active.section("preset").mapValues { FocusPreset.decode(it.value) }
+    val names by lazy { ledger.active.section("name") }
+    val presets by lazy { ledger.active.section("preset").mapValues { FocusPreset.decode(it.value) } }
 
-    fun policy(date: LocalDate = LocalDate.now()): BudgetPolicy = with(ledger.active) {
+    private val basePolicy by lazy { with(ledger.active) {
         BudgetPolicy(
             categories = section("category"),
             excluded = section("exclude").filterValues { it == "1" }.keys,
             limits = section("limit").mapValues { it.value.toInt() },
             schedules = section("window").values.map(::decodeWindow),
             focus = focus,
-            spentFloors = if (date.toEpochDay() == offsetDay) offsets else emptyMap()
+            relaxTargets = section("relax").filterValues { it == "1" }.keys
         )
-    }
+    } }
+    private val policyWithOffsets by lazy { basePolicy.copy(spentFloors = offsets) }
+
+    fun policy(date: LocalDate = LocalDate.now()): BudgetPolicy =
+        if (offsets.isNotEmpty() && date.toEpochDay() == offsetDay) policyWithOffsets else basePolicy
 
     fun encode(): String {
         val queued = JSONObject()
@@ -64,7 +69,7 @@ data class RuleSettings(
         }
         val json = JSONObject().put("version", 1).put("active", JSONObject(ledger.active))
             .put("queued", queued).put("offsets", JSONObject(offsets))
-            .put("day", offsetDay).put("seeded", seeded)
+            .put("day", offsetDay).put("seeded", seeded).put("revision", revision)
         focus?.let {
             json.put("session", FocusPreset(it.name, 1, it.targets).encode()).put("until", it.untilMs)
         }
@@ -89,7 +94,7 @@ data class RuleSettings(
             return RuleSettings(
                 RuleLedger(active.keys().asSequence().associateWith(active::getString), pending),
                 focus, offsets.keys().asSequence().associateWith(offsets::getLong),
-                json.getLong("day"), json.getBoolean("seeded")
+                json.getLong("day"), json.getBoolean("seeded"), json.optLong("revision", 0)
             )
         }
     }

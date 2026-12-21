@@ -16,9 +16,9 @@ data class ReportRange(val period: Period, val start: LocalDate, val end: LocalD
     }
 
     companion object {
-        fun calendar(period: Period, anchor: LocalDate): ReportRange {
+        fun calendar(period: Period, anchor: LocalDate, weekStart: DayOfWeek = DayOfWeek.SUNDAY): ReportRange {
             val start = when (period) {
-                Period.Week -> anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                Period.Week -> anchor.with(TemporalAdjusters.previousOrSame(weekStart))
                 Period.Month -> anchor.withDayOfMonth(1)
                 else -> anchor
             }
