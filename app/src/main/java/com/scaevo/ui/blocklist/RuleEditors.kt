@@ -122,12 +122,25 @@ internal fun RuleEditor(
                 if (focus || window) {
                     OutlinedTextField(search, { search = it }, singleLine = true,
                         label = { Text(if (focus) "Apps or categories · ${selected.size}" else "App or category") })
-                    LazyColumn(Modifier.height(200.dp)) {
-                        items(targetNames.keys.filter { targetNames.getValue(it).contains(search, true) }, key = { it }) { key ->
-                            Choice(targetNames.getValue(key), key in selected) {
-                                selected = if (window) listOf(key) else if (key in selected) selected - key else selected + key
+                    val sections = remember(settings, apps, search) {
+                        listOf("Categories" to settings.names, "Apps" to apps).map { (label, values) ->
+                            label to values.entries.filter { it.value.contains(search, true) }
+                        }
+                    }
+                    LazyColumn(Modifier.height(260.dp)) {
+                        sections.forEach { (label, entries) ->
+                            if (entries.isNotEmpty()) item {
+                                Text(label, Modifier.padding(top = 16.dp, bottom = 8.dp),
+                                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                HorizontalDivider()
+                            }
+                            items(entries, key = { it.key }) { (key, name) ->
+                                Choice(name, key in selected) {
+                                    selected = if (window) listOf(key) else if (key in selected) selected - key else selected + key
+                                }
                             }
                         }
+                        if (sections.all { it.second.isEmpty() }) item { Text("No matches") }
                     }
                 }
                 if (settings.ledger.delayDays > 0) Text("Protected changes wait ${settings.ledger.delayDays * 24} hours")

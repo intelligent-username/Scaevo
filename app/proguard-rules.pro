@@ -1,2 +1,2 @@
-# Add project specific ProGuard rules here.
--keep class com.scaevo.** { *; }
+# WorkManager persists these class names between app updates.
+-keepnames class com.scaevo.worker.** extends androidx.work.ListenableWorker

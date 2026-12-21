@@ -8,6 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -60,9 +65,11 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            SettingToggle("Dark mode", dark, viewModel::setDarkModeEnabled)
-            Section("Strict budgets")
-            SettingToggle("Delay limit changes", days > 0) { viewModel.edit("delay", if (it) "1" else "0") }
+            Section("Appearance") {
+                SettingToggle("Dark mode", dark, viewModel::setDarkModeEnabled)
+            }
+            Section("Protection") {
+            SettingToggle("Delay limit increases", days > 0) { viewModel.edit("delay", if (it) "1" else "0") }
             AnimatedVisibility(days > 0) {
                 Column {
                     var draft by remember(days, ledger.pending["delay"]) { mutableFloatStateOf(days.coerceAtLeast(1).toFloat()) }
@@ -72,7 +79,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                             viewModel.edit("delay", draft.roundToInt().toString())
                             draft = days.toFloat()
                         })
-                    Text("More time, removing a limit or shortening this delay must wait. Tighter limits apply immediately.",
+                    Text("Increasing or removing a limit and shortening this delay must wait. Tighter limits apply immediately.",
+                        Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     mapOf("category" to "Category changes", "focus" to "Schedules and focus",
                         "exclude" to "Tracking exclusions").forEach { (key, label) ->
@@ -82,6 +90,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     }
                 }
             }
+            if (ledger.pending.isNotEmpty()) Text("Scheduled changes", Modifier.padding(vertical = 12.dp),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             ledger.pending.forEach { (key, pending) ->
                 val due = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(pending.dueMs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -98,17 +108,23 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     TextButton(onClick = { viewModel.cancel(key) }) { Text("Cancel") }
                 }
             }
-            Section("Data on this phone")
-            TextButton(onClick = { backup.launch("Scaevo-${LocalDate.now()}.json") }, enabled = !busy) { Text("Save local backup") }
-            TextButton(onClick = { csv.launch("Scaevo-${LocalDate.now()}.csv") }, enabled = !busy) { Text("Export completed days as CSV") }
-            TextButton(onClick = { open.launch(arrayOf("application/json", "text/plain")) }, enabled = !busy) { Text("Import backup") }
-            Section("Android access")
-            TextButton(onClick = { launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }) { Text("Budget warnings") }
-            Text("Warnings at 60, 15, 5 and 1 minute remaining", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            TextButton(onClick = { launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }) { Text("Battery optimization") }
-            if (Build.MANUFACTURER.equals("samsung", true)) {
-                Text("On Samsung, add Scaevo under Battery → Background usage limits → Never sleeping apps.")
+            }
+            Section("Android access") {
+                SettingLink("Budget warnings", "60, 15, 5 and 1 minute remaining") {
+                    launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
+                val samsung = Build.MANUFACTURER.equals("samsung", true)
+                SettingLink("Battery optimization", if (samsung) "Add Scaevo to Never sleeping apps under Background usage limits" else null) {
+                    launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+                SettingLink("Scaevo app info") {
+                    launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                }
+            }
+            Section("Local data") {
+                SettingLink("Save backup", "History, rules and theme", !busy) { backup.launch("Scaevo-${LocalDate.now()}.json") }
+                SettingLink("Import backup", "Add missing days only", !busy) { open.launch(arrayOf("application/json", "text/plain")) }
+                SettingLink("Export CSV", "Completed days by app", !busy) { csv.launch("Scaevo-${LocalDate.now()}.csv") }
             }
         }
     }
@@ -121,16 +137,30 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
 }
 
 @Composable
-private fun Section(label: String) {
-    Spacer(Modifier.height(12.dp))
-    HorizontalDivider()
-    Text(label, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleLarge)
+private fun Section(label: String, content: @Composable () -> Unit) {
+    Text(label, Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
+    }
+}
+
+@Composable
+private fun SettingLink(title: String, detail: String? = null, enabled: Boolean = true, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
+        .heightIn(min = 64.dp).padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (detail != null) Text(detail, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
 private fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
-        .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+        .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(enabled, null)
     }

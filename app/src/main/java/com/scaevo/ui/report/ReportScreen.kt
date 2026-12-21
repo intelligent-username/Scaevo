@@ -22,6 +22,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.scaevo.ui.components.HourlyBarChart
 import com.scaevo.ui.components.RankedApp
+import com.scaevo.ui.components.UsageMeter
+import com.scaevo.ui.components.categoryColor
 import com.scaevo.ui.utils.formatDuration
 import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
@@ -154,9 +156,35 @@ fun ReportScreen(
                         }
                     }
                     if (pkg == null && data.apps.isNotEmpty()) {
+                        val live = single?.live == true
+                        val periodLabel = if (live) "today" else "period"
+                        val order = data.settings.names.keys.sorted()
+                        if (data.groups.isNotEmpty()) {
+                            item { Text("Categories", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge) }
+                            val measured = data.apps.associate { it.packageName to it.totalForegroundMs }
+                            items(data.groups.entries.toList(), key = { "group:${it.key}" }) { (id, members) ->
+                                var expanded by rememberSaveable(id) { mutableStateOf(false) }
+                                val color = categoryColor(order.indexOf(id))
+                                val limit = data.policy.limits[id]?.takeIf { live }
+                                val used = if (limit != null && limit > 0) data.policy.consumed(id, measured)
+                                    else members.sumOf { it.totalForegroundMs }
+                                UsageMeter(data.settings.names[id] ?: "Other", used, members.sumOf { it.launchCount },
+                                    data.total, limit, color, periodLabel, null, expanded = expanded) { expanded = !expanded }
+                                androidx.compose.animation.AnimatedVisibility(expanded) {
+                                    Column(Modifier.padding(start = 20.dp)) {
+                                        members.forEach { app ->
+                                            RankedApp(app, data.total, limit = data.policy.limits[app.packageName]?.takeIf { live },
+                                                color = color, period = periodLabel) { drill(range, app.packageName) }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                         item { Text("Most used", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleLarge) }
                         items(data.apps, key = { it.packageName }) { app ->
-                            RankedApp(app, data.total) { drill(range, app.packageName) }
+                            RankedApp(app, data.total, limit = data.policy.limits[app.packageName]?.takeIf { live },
+                                period = periodLabel) { drill(range, app.packageName) }
+                        }
                         }
                     }
                     if (pkg != null) item { Text(pkg, Modifier.padding(vertical = 16.dp), color = colors.onSurfaceVariant) }

@@ -1,6 +1,7 @@
 package com.scaevo.ui.permissions
 
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.scaevo.data.usage.UsageStatsHelper
+import com.scaevo.blocking.AppBlockingAccessibilityService
 import com.scaevo.ui.utils.isAccessibilityServiceEnabled
 
 @Composable
@@ -38,18 +40,33 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
         battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
         alerts = context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
     }
-    fun open(intent: Intent) {
-        error = runCatching { context.startActivity(intent) }.isFailure
+    val app = Uri.fromParts("package", context.packageName, null)
+    fun open(intent: Intent, fallback: Intent? = null) {
+        error = runCatching { context.startActivity(intent) }.isFailure &&
+            (fallback == null || runCatching { context.startActivity(fallback) }.isFailure)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Set up Scaevo", style = MaterialTheme.typography.displaySmall)
         Text("Enable usage and accessibility access to continue. Scaevo processes activity on this phone.")
         Access("Usage access", "Choose Scaevo and allow usage access to measure time in each app.", usage) {
-            open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, app), Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
-        Access("Accessibility", "Under Installed apps, turn on Scaevo. It detects blocked apps and sends you home. If Android restricts this setting, open Scaevo’s App info → More → Allow restricted settings.", service) {
-            open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        Access("Accessibility", "Turn on Scaevo to detect blocked apps and return to Home. If Android shows a list, choose Installed apps, then Scaevo.", service) {
+            val component = ComponentName(context, AppBlockingAccessibilityService::class.java).flattenToString()
+            // Some Android builds support the service detail action. Others only expose the list.
+            open(Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(Intent.EXTRA_COMPONENT_NAME, component),
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .putExtra(":settings:fragment_args_key", component))
+        }
+        if (!service) {
+            Text("Restricted setting?", style = MaterialTheme.typography.titleMedium)
+            Text("In App info, tap More → Allow restricted settings if available. Confirm on your phone, then return here to enable accessibility.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilledTonalButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)) }) {
+                Text("Open Scaevo app info")
+            }
         }
         Text("Optional", style = MaterialTheme.typography.titleLarge)
         Access("Budget warnings", "Get alerts at 60, 15, 5 and 1 minute left.", alerts) {

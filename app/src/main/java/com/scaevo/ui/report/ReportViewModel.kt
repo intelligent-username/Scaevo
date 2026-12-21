@@ -3,6 +3,7 @@ package com.scaevo.ui.report
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import com.scaevo.blocking.RuleStore
+import com.scaevo.blocking.RuleSettings
 import com.scaevo.data.db.entity.DailyUsageStat
 import com.scaevo.data.repository.UsageRepository
 import com.scaevo.data.usage.HourArchive
@@ -22,13 +23,18 @@ data class ReportDay(
 }
 
 data class Report(
-    val days: List<ReportDay>, val previous: Long?, val previousDays: Long
+    val days: List<ReportDay>, val previous: Long?, val previousDays: Long, val settings: RuleSettings
 ) {
     val apps = days.flatMap { it.apps }.groupBy { it.packageName }.values.map { rows ->
         rows.last().copy(totalForegroundMs = rows.sumOf { it.totalForegroundMs },
             launchCount = rows.sumOf { it.launchCount })
     }.sortedByDescending { it.totalForegroundMs }
     val total = apps.sumOf { it.totalForegroundMs }
+    val policy = settings.policy()
+    val groups = if (policy.categories.isEmpty()) emptyMap() else apps.groupBy {
+        policy.categories[it.packageName].orEmpty()
+    }.entries.sortedByDescending { group -> group.value.sumOf { it.totalForegroundMs } }
+        .associate { it.key to it.value }
     val missing = days.count { it.unlocks == null }
 }
 
@@ -38,7 +44,7 @@ class ReportViewModel @Inject constructor(
     private val rules: RuleStore, @ApplicationContext private val context: Context
 ) : ViewModel() {
     suspend fun load(range: ReportRange, pkg: String?): Report = withContext(Dispatchers.IO) {
-        rules.refresh()
+        val settings = rules.refresh()
         val today = LocalDate.now()
         val prior = range.shift(-1)
         val end = minOf(today, range.end)
@@ -66,6 +72,6 @@ class ReportViewModel @Inject constructor(
                 rows[key].orEmpty().filter { pkg == null || it.packageName == pkg }.sumOf { it.totalForegroundMs }
             }
         } else null
-        Report(days, previous, prior.count)
+        Report(days, previous, prior.count, settings)
     }
 }

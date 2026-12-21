@@ -24,7 +24,8 @@ data class DashboardState(
     val day: UsageDay? = null,
     val loading: Boolean = true,
     val policy: BudgetPolicy = BudgetPolicy(),
-    val interventions: Int = 0
+    val interventions: Int = 0,
+    val categories: Map<String, String> = emptyMap()
 )
 
 @HiltViewModel
@@ -52,7 +53,8 @@ class DashboardViewModel @Inject constructor(
             val today = LocalDate.now(zone)
             if (day != null && day.date != today) continue
             val blocks = context.getSharedPreferences("interventions", Context.MODE_PRIVATE).getInt(today.toString(), 0)
-            emit(DashboardState(day, false, rules.state.value.policy(), blocks))
+            val settings = rules.state.value
+            emit(DashboardState(day, false, settings.policy(), blocks, settings.names))
             val midnight = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             val remaining = (midnight - System.currentTimeMillis()).coerceAtLeast(1L)
             withTimeoutOrNull(if (day == null) minOf(remaining, 60_000L) else remaining) {

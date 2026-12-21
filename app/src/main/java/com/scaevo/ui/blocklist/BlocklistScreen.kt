@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scaevo.blocking.decodeWindow
 import com.scaevo.blocking.section
 import com.scaevo.ui.components.AppLimitProgressBar
+import com.scaevo.ui.components.InstalledIcon
 import java.text.DateFormat
 import java.time.DayOfWeek
 import java.time.LocalTime
@@ -34,6 +35,7 @@ import java.util.Locale
 fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val installed by viewModel.apps.collectAsStateWithLifecycle()
+    val activeLabels by viewModel.activeLabels.collectAsStateWithLifecycle()
     val today by viewModel.today.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
@@ -45,9 +47,17 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
     val policy = remember(settings) { settings.policy() }
     val apps = installed.orEmpty()
-    val labels = settings.names + apps
-    val presets = settings.presets
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+    val labels = remember(settings, activeLabels, apps) { settings.names + activeLabels + apps }
+    val presets = remember(settings) { settings.presets }
+    val matches = remember(apps, search, policy) {
+        apps.keys.filter { it.contains(search, true) || apps.getValue(it).contains(search, true) }
+            .sortedByDescending { it in policy.limits }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refresh()
+        if (installed != null) viewModel.loadInventory(force = true)
+    }
+    LaunchedEffect(tab) { if (tab != 0) viewModel.loadInventory() }
     LaunchedEffect(feedback) {
         feedback?.let { host.showSnackbar(it); viewModel.feedback.value = null }
     }
@@ -63,7 +73,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
     ) { padding ->
         Column(Modifier.padding(padding)) {
             ScrollableTabRow(tab, edgePadding = 8.dp) {
-                listOf("Apps", "Categories", "Schedule", "Focus").forEachIndexed { index, label ->
+                listOf("Active", "Categories", "Apps", "Focus", "Schedule").forEachIndexed { index, label ->
                     Tab(selected = index == tab, onClick = { tab = index }, text = { Text(label) })
                 }
             }
@@ -85,12 +95,18 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                             TextButton(onClick = { viewModel.cancel(key) }) { Text("Cancel") }
                         }
                     }
-                    if (installed == null) {
-                        item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    } else if (page < 2) {
+                    if (page <= 2) {
                         if (page == 0) {
+                            item {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { tab = 1 }) { Text("Category limit") }
+                                    FilledTonalButton(onClick = { tab = 2 }) { Text("App limit") }
+                                }
+                            }
+                        } else if (page == 2) {
                             item { OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
                                 singleLine = true, label = { Text("Search apps") }) }
+                            if (installed == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         } else {
                             item {
                                 Button(onClick = { editor = "name:" }) { Text("New category") }
@@ -99,11 +115,23 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                 }
                             }
                         }
-                        val targets = if (page == 0) apps.keys.filter {
-                            it.contains(search, true) || apps.getValue(it).contains(search, true)
-                        }.sortedByDescending { it in policy.limits } else settings.names.keys.toList()
-                        if (targets.isEmpty()) item { Text(if (page == 0) "No matching apps" else "Group apps to share a daily budget.") }
+                        val targets = when (page) {
+                            0 -> policy.limits.keys.sortedByDescending { it.startsWith("@") }
+                            1 -> settings.names.keys.toList()
+                            else -> matches
+                        }
+                        if (targets.isEmpty() && (page != 2 || installed != null)) item {
+                            Text(when (page) {
+                                0 -> "No daily limits or permanent blocks yet"
+                                1 -> "Create a category, then assign its members under Apps."
+                                else -> "No matching apps"
+                            }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         items(targets, key = { it }) { id ->
+                            if (page == 0 && id == targets.first { it.startsWith("@") == id.startsWith("@") }) {
+                                Text(if (id.startsWith("@")) "Categories" else "Apps",
+                                    Modifier.padding(top = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.titleLarge)
+                            }
                             val limit = policy.limits[id]
                             val group = policy.categories[id]
                             val status = when {
@@ -112,13 +140,17 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                                 limit != null -> "$limit min/day"
                                 else -> "Set limit"
                             }
-                            Column(Modifier.fillMaxWidth().clickable { editor = "limit:$id" }.padding(vertical = 8.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable { editor = "limit:$id" }.padding(vertical = 16.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!id.startsWith("@")) {
+                                        InstalledIcon(id)
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                                         Text(labels[id] ?: id, style = MaterialTheme.typography.titleMedium)
-                                        val info = if (page == 1) "${policy.categories.values.count { it == id }} apps"
-                                            else group?.let { settings.names[it] } ?: id
-                                        Text(info, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val info = if (id.startsWith("@")) "${policy.categories.values.count { it == id }} apps"
+                                            else group?.let { settings.names[it] }
+                                        if (info != null) Text(info, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Text(status, color = MaterialTheme.colorScheme.primary)
                                 }
@@ -132,6 +164,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0) {
                         }
                     } else {
                         val focus = page == 3
+                        if (installed == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         val kind = if (focus) "preset" else "window"
                         item { Button(onClick = { editor = "$kind:" }) { Text(if (focus) "New focus preset" else "New block window") } }
                         val entries = settings.ledger.active.section(kind)

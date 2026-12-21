@@ -84,14 +84,19 @@ class UsageStatsHelper @Inject constructor(
         packageName
     }
 
-    fun getInstalledUserApps(): List<Pair<String, String>> {
+    data class InstalledApp(val pkg: String, val label: String, val category: Int)
+
+    fun getInstalledUserApps(): List<InstalledApp> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val home = currentHome()
         return packages.queryIntentActivities(intent, 0)
             .filter { it.activityInfo.packageName != context.packageName && it.activityInfo.packageName != home }
             .distinctBy { it.activityInfo.packageName }
-            .map { it.activityInfo.packageName to it.activityInfo.loadLabel(packages).toString() }
-            .sortedBy { it.second }
+            .map { result ->
+                val info = result.activityInfo
+                InstalledApp(info.packageName, info.loadLabel(packages).toString(), info.applicationInfo.category)
+            }
+            .sortedBy { it.label.lowercase() }
     }
 
     private fun currentHome(): String? = packages.resolveActivity(
