@@ -42,3 +42,5 @@ Thumbs.db
 
 # KSP/Generated files (optional, usually ignored)
 app/schemas/
+
+.opencode/

@@ -89,7 +89,7 @@
                 android:value="Enforcement of app usage limits via accessibility events monitoring and Samsung-specific hardening." />
         </service>
 
-        <!-- Glance widget receiver (Phase 2) -->
+        <!-- Usage widget -->
         <receiver
             android:name=".widget.UsageWidgetReceiver"
             android:exported="true">

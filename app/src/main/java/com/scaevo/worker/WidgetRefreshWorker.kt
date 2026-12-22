@@ -2,6 +2,7 @@ package com.scaevo.worker
 
 import android.content.Context
 import android.content.res.Configuration
+import com.scaevo.blocking.RuleStore
 import com.scaevo.data.settings.isDark
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
@@ -16,7 +17,8 @@ import java.util.concurrent.TimeUnit
 @HiltWorker
 class WidgetRefreshWorker @AssistedInject constructor(
     @Assisted context: Context, @Assisted params: WorkerParameters,
-    private val repository: UsageRepository, private val settings: UserSettingsRepository
+    private val repository: UsageRepository, private val settings: UserSettingsRepository,
+    private val rules: RuleStore
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val ids = UsageWidgetReceiver.ids(applicationContext)
@@ -27,7 +29,8 @@ class WidgetRefreshWorker @AssistedInject constructor(
         val appearance = settings.appearance.value
         val systemDark = applicationContext.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        UsageWidgetReceiver.update(applicationContext, ids, day, appearance.mode.isDark(systemDark), appearance)
+        val categories = rules.state.value.policy().categories
+        UsageWidgetReceiver.update(applicationContext, ids, day, appearance.mode.isDark(systemDark), appearance, categories)
         return Result.success()
     }
 
