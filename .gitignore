@@ -3,6 +3,7 @@
 # Project specific
 note/
 notes/
+*.lnk
 
 # Gradle files
 .gradle/

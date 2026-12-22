@@ -31,6 +31,7 @@ import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.graphics.drawable.toBitmap
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
@@ -45,37 +46,25 @@ import kotlin.math.sqrt
 
 data class HourSeries(val label: String, val values: LongArray, val color: Color, val symbol: String? = null)
 
-private fun ringHit(point: Offset, size: Size, slices: List<HourSeries>, total: Long, reveal: Float): HourSeries? {
-    val stroke = size.minDimension * .105f
+private fun ringHit(point: Offset, size: Size, slices: List<HourSeries>, total: Long): Int? {
     val dx = point.x - size.width / 2
     val dy = point.y - size.height / 2
-    val radius = size.minDimension / 2 - stroke
-    if (kotlin.math.abs(sqrt(dx * dx + dy * dy) - radius) > stroke / 2 || total <= 0) return null
+    val radius = sqrt(dx * dx + dy * dy)
+    if (radius !in (size.minDimension * .26f)..(size.minDimension * .5f) || total <= 0) return null
     val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 450f) % 360f
     var start = 0f
-    for (slice in slices) {
+    for ((index, slice) in slices.withIndex()) {
         val sweep = 360f * slice.values[0] / total
-        val painted = (sweep - minOf(1.8f, sweep * .1f)) * reveal
-        if (angle >= start && angle < start + painted) return slice
-        start += sweep * reveal
+        start += sweep
+        if (angle < start) return index
     }
     return null
 }
 
-private fun chartHit(point: Offset, size: Size, first: Int, last: Int, missing: Set<Int>,
-    inset: Float, ribbon: Boolean, hours: LongArray, peak: Long, reveal: Float): Int? {
-    if (size.width <= 0f || point.x < 0 || point.x >= size.width || point.y < inset || point.y >= size.height - inset) return null
-    val step = size.width / (last - first + 1)
-    val slot = (point.x / step).toInt().coerceIn(0, last - first)
-    val index = first + slot
-    if (index in missing) return null
-    val x = point.x - slot * step
-    if (ribbon) return index.takeIf { x >= 1f && x < step - 1f }
-    val right = if (hours[index] == 0L) .82f else .9f
-    if (x < step * .1f || x >= step * right) return null
-    val height = size.height - 2 * inset
-    val bar = (height * hours[index] / peak.coerceAtLeast(1L) * reveal).coerceAtLeast(inset / 4)
-    return index.takeIf { point.y >= inset + height - bar }
+// The entire time slot is selectable, including gaps and very short bars.
+private fun chartHit(point: Offset, size: Size, first: Int, last: Int): Int? {
+    if (point.x < 0 || point.x >= size.width || point.y < 0 || point.y >= size.height) return null
+    return first + (point.x / size.width * (last - first + 1)).toInt().coerceIn(0, last - first)
 }
 
 private fun chartDetails(index: Int, labels: List<String>, weekly: Boolean, hours: LongArray,
@@ -96,11 +85,16 @@ fun UsageGraph(data: Report, weekly: Boolean) {
     val colors = MaterialTheme.colorScheme
     val day = data.days.singleOrNull()
     val groups = remember(data) {
-        data.groups.ifEmpty {
+        if (data.settings.names.isNotEmpty()) {
+            data.apps.groupBy { app ->
+                data.policy.categories[app.packageName]?.takeIf { it in data.settings.names }.orEmpty()
+            }.entries.sortedByDescending { entry -> entry.value.sumOf { it.totalForegroundMs } }
+                .associate { it.key to it.value }
+        } else {
             data.apps.withIndex().groupBy({ if (it.index < 5) it.value.packageName else "" }, { it.value })
         }
     }
-    val names = remember(data) { if (data.groups.isEmpty()) data.apps.associate { it.packageName to it.appLabel } else data.settings.names }
+    val names = remember(data) { data.settings.names.ifEmpty { data.apps.associate { it.packageName to it.appLabel } } }
     if (data.total == 0L) {
         Text(if (data.missing == data.days.size) "No recorded usage data" else "No tracked time", color = colors.onSurfaceVariant)
         return
@@ -109,39 +103,68 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         val slices = groups.map { (id, apps) ->
             HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }),
                 seriesColor(id), data.settings.icons[id])
+        }.filter { it.values[0] > 0L }.sortedByDescending { it.values[0] }
+        var sliceIndex by remember(data) { mutableIntStateOf(0) }
+        fun share(group: HourSeries): String {
+            val percent = 100.0 * group.values[0] / data.total
+            return when {
+                percent < 1 -> "<1%"
+                percent > 99 && slices.size > 1 -> ">99%"
+                else -> "${percent.roundToInt()}%"
+            }
         }
-        val reveal = remember(data) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
-        LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 360)) }
-        Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChartTouchArea(data, Modifier.weight(1f).aspectRatio(1f), hit = { point, size ->
-                ringHit(point, size, slices, data.total, reveal.value)?.let {
-                    "${it.label}\n${formatDuration(it.values[0])} · ${(100.0 * it.values[0] / data.total).roundToInt()}%"
+        val current = slices[sliceIndex]
+        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            ChartTouchArea(data, Modifier.widthIn(max = 224.dp).fillMaxWidth().aspectRatio(1f), hit = { point, size ->
+                ringHit(point, size, slices, data.total)?.let { index ->
+                    sliceIndex = index
+                    val slice = slices[index]
+                    "${slice.label}\n${formatDuration(slice.values[0])} · ${share(slice)}"
                 }
             }) { touch -> Canvas(touch.semantics {
-                contentDescription = "Usage by category. " + slices.joinToString(". ") {
-                    "${it.label}: ${formatDuration(it.values[0])}, ${(100.0 * it.values[0] / data.total).roundToInt()}%"
-                }
+                contentDescription = "${current.label}, ${share(current)}, ${formatDuration(current.values[0])}"
             }) {
-                val stroke = size.minDimension * .105f
-                val inset = Offset(stroke, stroke)
-                val bounds = Size(size.width - 2 * stroke, size.height - 2 * stroke)
+                val margin = size.minDimension * .11f
+                val inset = Offset(margin, margin)
+                val bounds = Size(size.width - 2 * margin, size.height - 2 * margin)
                 var start = -90f
-                for (slice in slices) {
+                for ((index, slice) in slices.withIndex()) {
                     val angle = 360f * slice.values[0] / data.total
-                    drawArc(slice.color, start, (angle - minOf(1.8f, angle * .1f)) * reveal.value,
-                        false, inset, bounds, style = Stroke(stroke))
-                    start += angle * reveal.value
+                    val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
+                    val stroke = size.minDimension * (if (index == sliceIndex) .16f else .12f)
+                    drawArc(slice.color, start, angle - gap, false, inset, bounds, style = Stroke(stroke))
+                    start += angle
                 }
-            } }
-            Column(Modifier.weight(1.25f)) {
-                slices.forEach { group ->
-                    Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            }
+                Column(Modifier.fillMaxSize().clearAndSetSemantics {}, verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (LocalDensity.current.fontScale <= 1.4f) {
+                        Text(current.label, Modifier.fillMaxWidth(.52f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Text(share(current), style = if (LocalDensity.current.fontScale > 1.4f)
+                        MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall)
+                    if (LocalDensity.current.fontScale <= 1.4f)
+                        Text(formatDuration(current.values[0]), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            slices.forEachIndexed { index, group ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .background(if (index == sliceIndex) colors.surfaceVariant else Color.Transparent, RoundedCornerShape(12.dp))
+                        .semantics { selected = index == sliceIndex }.clickable { sliceIndex = index }
+                        .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (group.symbol != null) CategoryIcon(group.symbol, Modifier.size(20.dp), group.color)
                         else Box(Modifier.size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
-                        Text(group.label, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium)
-                        Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
+                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                            Text(group.label, style = MaterialTheme.typography.bodyMedium)
+                            if (LocalDensity.current.fontScale > 1.3f)
+                                Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
+                        }
+                        if (LocalDensity.current.fontScale <= 1.3f)
+                            Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
+                        Text(share(group), Modifier.padding(start = 8.dp).widthIn(min = 40.dp),
+                            textAlign = TextAlign.End, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
                     }
-                }
             }
         }
         return
@@ -158,8 +181,8 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         val result = groups.keys.associateWith { LongArray(labels.size) }
         data.days.forEachIndexed { i, record ->
             for (app in record.apps) {
-                val category = if (data.groups.isEmpty()) app.packageName.takeIf { it in result }
-                    else data.policy.categories[app.packageName]
+                val category = if (data.settings.names.isEmpty()) app.packageName.takeIf { it in result }
+                    else data.policy.categories[app.packageName]?.takeIf { it in result }
                 val bucket = result[category.orEmpty()] ?: continue
                 if (weekly) bucket[i] += app.totalForegroundMs
                 else record.bins?.get(app.packageName)?.let { hours ->
@@ -192,20 +215,26 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
     val colors = MaterialTheme.colorScheme
     val appearance = LocalAppearance.current
     val count = last - first + 1
-    val peak = (first..last).maxBy { hours[it] }
+    val peak = (first..last).filterNot { it in missing }.maxByOrNull { hours[it] } ?: first
     var hour by remember(hours, first, last) { mutableIntStateOf(peak) }
+    fun inspect(point: Offset, size: Size, group: HourSeries?): String? {
+        val index = chartHit(point, size, first, last) ?: return null
+        hour = index
+        if (index in missing) return "${labels[index]} · Missing"
+        return chartDetails(index, labels, weekly, hours, series, group)
+    }
     val reveal = remember(hours) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
     LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 320)) }
     val unit = if (weekly) "day" else "hour"
     val label = labels[hour] + (if (weekly) "" else ":00") + " · " +
         if (hour in missing) "Missing" else formatDuration(hours[hour])
-    val breakdown = series.filter { it.values[hour] > 0 }.joinToString(", ") {
+    val breakdown = if (hour in missing) "" else series.filter { it.values[hour] > 0 }.joinToString(", ") {
         "${it.label} ${formatDuration(it.values[hour])}"
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(if (hour == peak && hours[peak] > 0) "Peak $unit" else if (weekly) "Daily usage" else "Hourly usage",
+                Text(if (hour == peak && hour !in missing && hours[peak] > 0) "Peak $unit" else "Selected $unit",
                     style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                 Text(label, style = MaterialTheme.typography.bodySmall)
             }
@@ -224,13 +253,16 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
                 setProgress { hour = it.roundToInt().coerceIn(first, last); true }
             }
         if (appearance.graph == MainGraph.Ribbon) {
+            TimeTicks(first, last, labels)
+            val scale = series.maxOfOrNull { group ->
+                (first..last).maxOf { if (it in missing) 0L else group.values[it] }
+            }?.coerceAtLeast(1L) ?: 1L
             for (group in series) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (group.symbol != null) CategoryIcon(group.symbol, Modifier.padding(end = 8.dp).size(20.dp), group.color)
                     Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                     Text(if (hour in missing) "Missing" else formatDuration(group.values[hour]), style = MaterialTheme.typography.labelLarge)
                 }
-                val inset = with(LocalDensity.current) { 8.dp.toPx() }
                 val ribbonStrip = Modifier.fillMaxWidth().semantics {
                     contentDescription = "${group.label} usage by $unit"
                     stateDescription = "$label, ${group.label} " +
@@ -239,77 +271,103 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
                     setProgress { hour = it.roundToInt().coerceIn(first, last); true }
                 }
                 ChartTouchArea(listOf(hours, group, first, last, missing), ribbonStrip.height(48.dp), hit = { point, size ->
-                    val index = chartHit(point, size, first, last, missing, inset, true, hours, hours[peak], reveal.value)
-                    index?.let { chartDetails(it, labels, weekly, hours, series, group) }
+                    inspect(point, size, group)
                 }) { touch -> Canvas(touch.padding(vertical = 8.dp)) {
                     val step = size.width / count
                     for (i in first..last) {
                         val x = step * (i - first)
-                        val alpha = .1f + .9f * group.values[i] / hours[peak].coerceAtLeast(1)
-                        if (i !in missing) drawRoundRect(group.color.copy(alpha = alpha.coerceIn(0f, 1f) * reveal.value),
-                            Offset(x + 1, 0f), Size(step - 2, size.height), CornerRadius(4.dp.toPx()))
-                        if (i == hour) drawRect(colors.onSurface, Offset(x, 0f), Size(step, size.height), style = Stroke(1.dp.toPx()))
+                        val gap = minOf(1.dp.toPx(), step / 8)
+                        val width = step - 2 * gap
+                        val corner = CornerRadius(minOf(4.dp.toPx(), width / 3))
+                        val origin = Offset(x + gap, 0f)
+                        val cell = Size(width, size.height)
+                        if (i in missing) {
+                            drawLine(colors.outline, Offset(x + gap, size.height), Offset(x + step - gap, 0f), 1.dp.toPx())
+                        } else {
+                            drawRoundRect(colors.surfaceVariant, origin, cell, corner)
+                            if (group.values[i] > 0) {
+                                val h = (size.height * group.values[i] / scale * reveal.value).coerceAtLeast(2.dp.toPx())
+                                drawRoundRect(group.color, Offset(x + gap, size.height - h), Size(width, h), corner)
+                            }
+                        }
+                        if (i == hour) drawRoundRect(colors.onSurface, origin, cell, corner, style = Stroke(1.5.dp.toPx()))
                     }
                 } }
             }
         } else {
-            val inset = with(LocalDensity.current) { 8.dp.toPx() }
             ChartTouchArea(listOf(hours, first, last, missing), strip.height(216.dp), hit = { point, size ->
-                val index = chartHit(point, size, first, last, missing, inset, false, hours, hours[peak], reveal.value)
-                index?.let { chartDetails(it, labels, weekly, hours, series, null) }
+                inspect(point, size, null)
             }) { touch -> Canvas(touch.padding(vertical = 8.dp)) {
             val step = size.width / count
             drawLine(colors.outlineVariant, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1.dp.toPx())
             val scale = hours[peak].coerceAtLeast(1L)
             for (i in first..last) {
-                val x = step * (i - first + .1f)
-                if (i in missing) continue
+                val width = minOf(step * .8f, 42.dp.toPx())
+                val x = step * (i - first + .5f) - width / 2
+                if (i == hour) drawCircle(colors.onSurface, 2.dp.toPx(), Offset(x + width / 2, -4.dp.toPx()))
+                if (i in missing) {
+                    drawLine(colors.outline, Offset(x, size.height), Offset(x + width, 0f), 1.dp.toPx())
+                    continue
+                }
                 val h = (size.height * hours[i] / scale * reveal.value).coerceAtLeast(2.dp.toPx())
                 val radius = CornerRadius(minOf(step * .18f, 6.dp.toPx()))
-                if (i == hour) drawRoundRect(colors.primaryContainer, Offset(x, 0f), Size(step * .8f, size.height), radius)
+                if (i == hour) drawRoundRect(colors.primaryContainer, Offset(x, 0f), Size(width, size.height), radius)
                 val ink = when {
-                    i > last -> colors.surfaceVariant
-                    i == hour -> colors.primary
                     hours[i] == 0L -> colors.outlineVariant
                     else -> colors.primary.copy(alpha = .82f)
                 }
                 if (series.isEmpty() || hours[i] == 0L) {
-                    drawRoundRect(ink, Offset(x, size.height - h), Size(step * .72f, h), radius)
+                    drawRoundRect(ink, Offset(x, size.height - h), Size(width, h), radius)
                 } else {
                     var bottom = size.height
                     for (group in series) {
                         val height = h * group.values[i] / hours[i]
                         bottom -= height
-                        if (height > 0f) drawRect(group.color, Offset(x, bottom), Size(step * .8f, height))
+                        if (height > 0f) drawRect(group.color, Offset(x, bottom), Size(width, height))
                     }
                 }
-                if (i == hour) drawCircle(colors.onSurface, 2.dp.toPx(), Offset(x + step * .4f, -4.dp.toPx()))
+                if (i == hour) drawRoundRect(colors.onSurface, Offset(x, 0f), Size(width, size.height), radius,
+                    style = Stroke(1.dp.toPx()))
             }
             } }
         }
+        TimeTicks(first, last, labels)
+        if (missing.isNotEmpty()) Text("Diagonal marks indicate missing days", style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun TimeTicks(first: Int, last: Int, labels: List<String>) {
+        val colors = MaterialTheme.colorScheme
+        val count = last - first + 1
         val ticks = if (count <= 7) (first..last).toList() else List(5) { first + it * (count - 1) / 4 }
         Layout(modifier = Modifier.fillMaxWidth(), content = {
             ticks.forEach {
-                Text(if (it in missing) "—" else labels[it], maxLines = 1,
+                Text(labels[it], maxLines = 1,
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
         }) { measurables, constraints ->
             val width = constraints.maxWidth
             val marks = measurables.map { it.measure(constraints.copy(minWidth = 0)) }
+            fun left(i: Int): Int {
+                val center = (ticks[i] - first + .5f) * width / count
+                return (center - marks[i].width / 2f).roundToInt().coerceIn(0, width - marks[i].width)
+            }
+            val gap = 4.dp.roundToPx()
+            val finalLeft = left(marks.lastIndex)
             layout(width, marks.maxOf { it.height }) {
-                var right = -1
+                var right = -gap
                 marks.forEachIndexed { i, mark ->
-                    // Match the center of the original painted slot, including after cropping.
-                    val center = (ticks[i] - first + .5f) * width / count
-                    val x = (center - mark.width / 2f).roundToInt().coerceIn(0, width - mark.width)
-                    if (x > right) {
+                    // Keep both endpoints when scaling text reduces the number of readable ticks.
+                    val x = left(i)
+                    if (x >= right + gap && (i == 0 || i == marks.lastIndex || x + mark.width + gap <= finalLeft)) {
                         mark.place(x, 0)
                         right = x + mark.width
                     }
                 }
             }
         }
-    }
 }
 
 @Composable

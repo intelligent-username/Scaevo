@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,6 +29,7 @@ import com.scaevo.ui.components.CategoryIcon
 import com.scaevo.ui.theme.seriesColor
 import java.time.DayOfWeek
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.util.Locale
 import java.util.UUID
@@ -81,13 +83,14 @@ internal fun RuleEditor(
     val validLimit = minutes.isEmpty() || (minutes.toIntOrNull() ?: -1) in 0..1440
     val valid = when {
         focus -> title.isNotBlank() && displayName(title).length <= 80 && validMinutes && selected.isNotEmpty()
-        window -> days.isNotEmpty() && selected.isNotEmpty()
+        window -> days.isNotEmpty() && selected.size == 1 &&
+            schedule != WindowRule(selected.single(), days.toSet(), start, end)
         members -> title.isNotBlank() && displayName(title).length <= 60 && symbol != null && validLimit
         else -> mode != "Daily" || validMinutes
     }
     val heading = when {
         focus -> "Focus preset"
-        window -> "Block window"
+        window -> if (schedule == null) "New schedule" else "Edit schedule"
         category -> "New category"
         members -> "Select apps"
         else -> targetNames[id] ?: id
@@ -170,17 +173,20 @@ internal fun RuleEditor(
                     }
                 }
                 if (window) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TimeField("From", start) { start = it }
-                        TimeField("Until", end) { end = it }
-                    }
-                    if (end <= start) Text("Ends the following day")
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        (1..7).forEach { day ->
-                            FilterChip(day in days, { days = if (day in days) days - day else days + day },
-                                { Text(DayOfWeek.of(day).getDisplayName(TextStyle.SHORT, Locale.getDefault())) })
+                    if (LocalDensity.current.fontScale > 1.4f) {
+                        TimeField("From", start, Modifier.fillMaxWidth()) { start = it }
+                        TimeField("Until", end, Modifier.fillMaxWidth()) { end = it }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TimeField("From", start, Modifier.weight(1f)) { start = it }
+                            TimeField("Until", end, Modifier.weight(1f)) { end = it }
                         }
                     }
+                    Text(scheduleLength(start, end), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ScheduleDays(days) { days = it }
+                    val target = selected.singleOrNull()
+                    Text(if (target == null) "Choose an app or category" else "Block ${targetNames[target] ?: target}",
+                        style = MaterialTheme.typography.titleSmall)
                 }
                 if (focus || window) {
                     TargetPicker(settings.names, apps - self, selected.toSet(), window, settings.icons,
@@ -188,7 +194,11 @@ internal fun RuleEditor(
                         selected = it.toList()
                     }
                 }
-                if (settings.ledger.delayDays > 0) Text("Protected changes wait ${settings.ledger.delayDays * 24} hours")
+                if (settings.ledger.delayDays > 0) {
+                    if (!window) Text("Protected changes wait ${settings.ledger.delayDays * 24} hours")
+                    else if (schedule != null && settings.ledger.active["protect:focus"] == "1")
+                        Text("Reducing this block takes effect after ${settings.ledger.delayDays * 24} hours.")
+                }
             }
         },
         confirmButton = {
@@ -255,11 +265,85 @@ private fun Choice(label: String, selected: Boolean, id: String, symbol: String?
     }
 }
 
+private val dayPresets = mapOf("Weekdays" to (1..5).toList(), "Weekend" to listOf(6, 7), "Every day" to (1..7).toList())
+
+internal fun scheduleDays(days: Collection<Int>): String =
+    dayPresets.entries.firstOrNull { it.value == days.sorted() }?.key ?: days.sorted().joinToString(", ") {
+        DayOfWeek.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault())
+    }
+
+internal fun scheduleLength(start: Int, end: Int): String {
+    if (start == end) return "24 hours · ends next day"
+    val minutes = (end - start + 1440) % 1440
+    val duration = listOfNotNull(
+        if (minutes >= 60) "${minutes / 60}h" else null,
+        if (minutes % 60 > 0) "${minutes % 60}m" else null
+    ).joinToString(" ")
+    return if (end < start) "$duration · ends next day" else duration
+}
+
 @Composable
-private fun TimeField(label: String, value: Int, set: (Int) -> Unit) {
+private fun ScheduleDays(days: List<Int>, change: (List<Int>) -> Unit) {
+    val locale = Locale.getDefault()
+    val colors = MaterialTheme.colorScheme
+    Text("Starts on", style = MaterialTheme.typography.titleSmall)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale
+        val columns = (maxWidth.value / (56f * scale.coerceAtLeast(1f))).toInt().coerceIn(1, 4)
+        val presetColumns = if (maxWidth.value >= 234f * scale) 3 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            dayPresets.entries.chunked(presetColumns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    row.forEach { (name, preset) ->
+                        OutlinedButton(onClick = { change(preset) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(2.dp)) {
+                            Text(name, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+            (1..7).chunked(columns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { day ->
+                        val active = day in days
+                        val weekday = DayOfWeek.of(day)
+                        Surface(Modifier.weight(1f), shape = MaterialTheme.shapes.medium,
+                            color = if (active) colors.primary else colors.surfaceVariant,
+                            contentColor = if (active) colors.onPrimary else colors.onSurfaceVariant) {
+                            Box(Modifier.heightIn(min = 48.dp)
+                                .semantics { contentDescription = weekday.getDisplayName(TextStyle.FULL, locale) }
+                                .toggleable(active, role = Role.Checkbox) {
+                                    change(if (active) days - day else days + day)
+                                }, contentAlignment = Alignment.Center) {
+                                Text(weekday.getDisplayName(TextStyle.SHORT, locale), style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            if (days.isEmpty()) Text("Select a start day.", color = colors.error)
+            else Text(scheduleDays(days), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun scheduleTime(value: Int): String {
+    val pattern = if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm a"
+    return LocalTime.ofSecondOfDay(value * 60L).format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+}
+
+@Composable
+private fun TimeField(label: String, value: Int, modifier: Modifier, set: (Int) -> Unit) {
     val context = LocalContext.current
     OutlinedButton(onClick = {
         TimePickerDialog(context, { _, h, m -> set(h * 60 + m) },
             value / 60, value % 60, DateFormat.is24HourFormat(context)).show()
-    }) { Text("$label ${LocalTime.ofSecondOfDay(value * 60L)}") }
+    }, modifier = modifier, shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(8.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(scheduleTime(value), style = MaterialTheme.typography.titleMedium)
+        }
+    }
 }

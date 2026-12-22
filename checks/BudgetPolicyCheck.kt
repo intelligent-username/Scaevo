@@ -44,6 +44,29 @@ fun main() {
     check(sunday.covers(WindowRule("video", setOf(1), 0, 120)))
     check(!sunday.covers(WindowRule("video", setOf(1), 0, 121)))
     check(!sunday.covers(sunday.copy(target = "chat")))
+    val monday = now.toLocalDate().atStartOfDay(now.zone)
+    val samples = listOf(
+        WindowRule("video", (1..5).toSet(), 540, 1020),
+        WindowRule("video", setOf(6), 1320, 420),
+        sunday,
+        WindowRule("video", setOf(2, 4, 7), 540, 540),
+        WindowRule("video", (1..7).toSet(), 1439, 0)
+    )
+    // Compare every minute of a week against an independent weekly coverage mask.
+    for (rule in samples) {
+        val covered = BooleanArray(7 * 1440)
+        val length = (rule.endMinute - rule.startMinute).let { if (it <= 0) it + 1440 else it }
+        for (weekday in rule.weekdays) repeat(length) { minute ->
+            covered[((weekday - 1) * 1440 + rule.startMinute + minute) % covered.size] = true
+        }
+        for (minute in covered.indices) {
+            val instant = monday.plusMinutes(minute.toLong())
+            check((rule.activeUntil(instant) != null) == covered[minute]) { "$rule at $instant" }
+        }
+    }
+    val overlap = overnight.copy(schedules = overnight.schedules + WindowRule("video", setOf(1), 1170, 240))
+    check(overlap.evaluate("video", now, used).untilMs == now.plusHours(8).toInstant().toEpochMilli())
+    check(!overlap.evaluate("video", now.plusHours(8), used).blocked)
     val schedule = strict.edit("protect:focus", "1", time).edit("window:test", "old", time)
     check("window:test" in schedule.edit("window:test", null, time).pending)
     check(schedule.edit("window:test", "longer", time, true).active["window:test"] == "longer")

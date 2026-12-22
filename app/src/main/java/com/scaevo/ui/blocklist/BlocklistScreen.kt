@@ -36,11 +36,9 @@ import com.scaevo.ui.components.InstalledIcon
 import com.scaevo.ui.components.MorphingTitle
 import com.scaevo.ui.components.SelectionMotionMillis
 import java.text.DateFormat
-import java.time.DayOfWeek
-import java.time.LocalTime
-import java.time.format.TextStyle
+import java.time.ZonedDateTime
 import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,11 +111,18 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                     }
                     items(settings.ledger.pending.entries.toList()) { (key, change) ->
                         val target = key.substringAfter(':')
-                        val name = labels[target] ?: presets[target]?.name ?: key.substringBefore(':')
+                        val window = if (key.startsWith("window:")) settings.ledger.active[key]?.let(::decodeWindow) else null
+                        val name = if (window != null) labels[window.target] ?: window.target
+                            else labels[target] ?: presets[target]?.name ?: key.substringBefore(':')
+                        val description = when {
+                            window == null -> "${key.substringBefore(':')} change"
+                            change.value == null -> "Schedule removal"
+                            else -> "Schedule change"
+                        }
                         val due = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(change.dueMs))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             settings.icons[target]?.let { CategoryIcon(it, Modifier.padding(end = 8.dp), seriesColor(target)) }
-                            Text("$name · ${key.substringBefore(':')} change\n$due", Modifier.weight(1f))
+                            Text("$name · $description\n$due", Modifier.weight(1f))
                             TextButton(onClick = { viewModel.cancel(key) }) { Text("Cancel") }
                         }
                     }
@@ -223,24 +228,46 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                         val focus = page == 3
                         if (installed == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         val kind = if (focus) "preset" else "window"
-                        item { Button(onClick = { editor = "$kind:" }) { Text(if (focus) "New focus preset" else "New block window") } }
+                        item { Button(onClick = { editor = "$kind:" }) { Text(if (focus) "New focus preset" else "New schedule") } }
                         val entries = settings.ledger.active.section(kind)
-                        if (entries.isEmpty()) item { Text(if (focus) "Choose distractions to pause for a set time." else "Choose apps and hours to block each week.") }
+                        if (entries.isEmpty()) item { Text(if (focus) "Choose distractions to pause for a set time."
+                            else "Block an app or category on a repeating schedule. Times are local to this phone.") }
                         items(entries.entries.toList(), key = { it.key }) { (id, encoded) ->
                             val key = "$kind:$id"
-                            val targets = if (focus) {
-                                val preset = presets.getValue(id)
-                                Text("${preset.name} · ${preset.minutes} min", style = MaterialTheme.typography.titleMedium)
-                                preset.targets
-                            } else {
-                                val window = decodeWindow(encoded)
-                                val days = window.weekdays.sorted().joinToString(" ") {
-                                    DayOfWeek.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                            if (!focus) {
+                                val window = remember(encoded) { decodeWindow(encoded) }
+                                val target = window.target
+                                val now by produceState(ZonedDateTime.now()) {
+                                    while (true) {
+                                        delay(60_000L - System.currentTimeMillis() % 60_000L)
+                                        value = ZonedDateTime.now()
+                                    }
                                 }
-                                Text("$days\n${LocalTime.ofSecondOfDay(window.startMinute * 60L)} – " +
-                                    "${LocalTime.ofSecondOfDay(window.endMinute * 60L)}", style = MaterialTheme.typography.titleMedium)
-                                setOf(window.target)
+                                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (target.startsWith("@")) CategoryIcon(settings.icons[target], Modifier.size(24.dp), seriesColor(target))
+                                            else InstalledIcon(target, 28.dp)
+                                            Text(labels[target] ?: target, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                        }
+                                        Text("${scheduleTime(window.startMinute)} to ${scheduleTime(window.endMinute)}",
+                                            style = MaterialTheme.typography.titleLarge)
+                                        Text(scheduleDays(window.weekdays))
+                                        Text(scheduleLength(window.startMinute, window.endMinute), style = MaterialTheme.typography.bodySmall)
+                                        if (window.activeUntil(now) != null) Text("Active now", color = MaterialTheme.colorScheme.primary)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton(onClick = { editor = key }) { Text("Edit") }
+                                            TextButton(onClick = { confirm = key }) { Text("Remove") }
+                                        }
+                                    }
+                                }
+                                return@items
                             }
+                            val preset = presets.getValue(id)
+                            Text("${preset.name} · ${preset.minutes} min", style = MaterialTheme.typography.titleMedium)
+                            val targets = preset.targets
                             targets.filter { it in settings.names }.forEach { target ->
                                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     CategoryIcon(settings.icons[target], Modifier.padding(end = 8.dp).size(22.dp), seriesColor(target))
@@ -251,7 +278,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                             if (packages.isNotEmpty()) Text(packages.joinToString { labels[it] ?: it },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                if (focus) FilledTonalButton(onClick = { confirm = "start:$id" }, enabled = settings.focus == null) { Text("Start") }
+                                FilledTonalButton(onClick = { confirm = "start:$id" }, enabled = settings.focus == null) { Text("Start") }
                                 TextButton(onClick = { editor = key }) { Text("Edit") }
                                 TextButton(onClick = { confirm = key }) { Text("Remove") }
                             }
@@ -279,12 +306,20 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
     }
     confirm?.let { action ->
         val preset = presets[action.substringAfter(':')]
+        val window = if (action.startsWith("window:")) settings.ledger.active[action]?.let(::decodeWindow) else null
         val message = when {
+            window != null -> "Remove schedule for ${labels[window.target] ?: window.target}?"
             action == "suggest" -> "Group unassigned apps using Android categories and Finance suggestions for banking, investing and wallets? Existing assignments stay unchanged."
             action.startsWith("start:") -> "Start ${preset?.name} for ${preset?.minutes} minutes? It cannot end early."
             else -> "Remove this rule? Protected changes will wait for the configured delay."
         }
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text(message) },
+            text = if (window == null) null else ({
+                val wait = if (settings.ledger.active["protect:focus"] == "1") settings.ledger.delayDays else 0
+                Text("${scheduleDays(window.weekdays)}\n${scheduleTime(window.startMinute)} to ${scheduleTime(window.endMinute)}" +
+                    "\n${scheduleLength(window.startMinute, window.endMinute)}" +
+                    if (wait > 0) "\nThe schedule stays in effect for ${wait * 24} hours." else "")
+            }),
             confirmButton = { TextButton(onClick = {
                 when {
                     action == "suggest" -> viewModel.suggest()
@@ -292,7 +327,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                     else -> viewModel.save(mapOf(action to null))
                 }
                 confirm = null
-            }) { Text("Confirm") } },
+            }) { Text(if (window != null) "Remove" else "Confirm") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
     }
 }

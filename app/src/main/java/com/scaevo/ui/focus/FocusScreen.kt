@@ -14,6 +14,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +55,30 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
     var draft by remember { mutableStateOf(emptySet<String>()) }
     val selected = remember(rules) { rules.policy().relaxTargets }
     val focus = state.mode == BankMode.Focus
+    if (focus && state.running) {
+        // Cover the app chrome only. System Back leaves the screen without stopping the bank.
+        Dialog(onDismissRequest = back, properties = DialogProperties(
+            usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false
+        )) {
+            Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+                    .padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
+                    val elapsed = duration(state.sessionMs)
+                    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        val size = minOf(80f, maxWidth.value / (.63f * elapsed.length) / LocalDensity.current.fontScale)
+                        Text(elapsed, fontFamily = FontFamily.Monospace, fontSize = size.sp,
+                            lineHeight = (size * 1.2f).sp, maxLines = 1)
+                    }
+                    OutlinedButton(onClick = { viewModel.action(BankAction.Pause) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD0D4D8)),
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Pause") }
+                    (error ?: storeError?.message)?.let { Text(it, color = Color(0xFFFFB4AB)) }
+                }
+            }
+        }
+        return
+    }
     val tone by animateColorAsState(if (focus) MaterialTheme.colorScheme.primary else seriesColor("@autoFinance"),
         tween(if (LocalAppearance.current.reducedMotion) 0 else 280), label = "Timer mode")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
