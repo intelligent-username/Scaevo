@@ -1,9 +1,11 @@
 package com.scaevo.widget
 
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.View
@@ -22,6 +24,10 @@ import java.util.TimeZone
 import kotlin.math.abs
 
 class UsualWidgetReceiver : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_REFRESH) WidgetRefreshWorker.refresh(context)
+    }
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
     override fun onDisabled(context: Context) = WidgetRefreshWorker.cancel(context)
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
@@ -30,6 +36,7 @@ class UsualWidgetReceiver : AppWidgetProvider() {
         WidgetRefreshWorker.refresh(context)
 
     companion object {
+        private const val ACTION_REFRESH = "com.scaevo.widget.REFRESH_USUAL"
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, UsualWidgetReceiver::class.java))
 
@@ -41,18 +48,23 @@ class UsualWidgetReceiver : AppWidgetProvider() {
             val scheme = oceanScheme(appearance.palette, dark)
             ids.forEach { id ->
                 val views = RemoteViews(context.packageName, R.layout.usual_widget)
-                views.setInt(R.id.usual_widget_root, "setBackgroundColor", scheme.background.toArgb())
+                views.setInt(R.id.usual_widget_surface, "setColorFilter", scheme.background.toArgb())
                 views.setTextColor(R.id.usual_widget_title, scheme.onSurfaceVariant.toArgb())
                 views.setTextColor(R.id.usual_widget_result, scheme.onBackground.toArgb())
                 views.setTextColor(R.id.usual_widget_details, scheme.onBackground.toArgb())
                 views.setTextColor(R.id.usual_widget_sample, scheme.onSurfaceVariant.toArgb())
                 views.setTextColor(R.id.usual_widget_stamp, scheme.onSurfaceVariant.toArgb())
+                views.setTextColor(R.id.usual_widget_refresh, scheme.onBackground.toArgb())
                 views.setOnClickPendingIntent(R.id.usual_widget_root, historyLaunch(context))
+                views.setOnClickPendingIntent(R.id.usual_widget_refresh, PendingIntent.getBroadcast(
+                    context, id, Intent(context, UsualWidgetReceiver::class.java)
+                        .setAction(ACTION_REFRESH).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 views.setTextViewText(R.id.usual_widget_stamp, historyStamp(context, asOf, zone))
                 render(context, views, comparison, today, zone)
                 val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 100)
-                views.setViewVisibility(R.id.usual_widget_title, if (height < 120) View.GONE else View.VISIBLE)
-                views.setViewVisibility(R.id.usual_widget_stamp, if (height < 130) View.GONE else View.VISIBLE)
+                views.setViewVisibility(R.id.usual_widget_sample, if (height < 180) View.GONE else View.VISIBLE)
+                views.setViewVisibility(R.id.usual_widget_details, if (height < 150) View.GONE else View.VISIBLE)
                 manager.updateAppWidget(id, views)
             }
         }

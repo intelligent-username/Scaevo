@@ -7,6 +7,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.net.Uri
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.View
@@ -22,6 +27,10 @@ import com.scaevo.worker.WidgetRefreshWorker
 import java.util.Date
 
 class OpeningWidgetReceiver : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == REFRESH) WidgetRefreshWorker.refresh(context)
+        else super.onReceive(context, intent)
+    }
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
     override fun onDisabled(context: Context) = WidgetRefreshWorker.cancel(context)
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -33,6 +42,7 @@ class OpeningWidgetReceiver : AppWidgetProvider() {
         WidgetRefreshWorker.refresh(context)
 
     companion object {
+        private const val REFRESH = "com.scaevo.widget.OPENING_REFRESH"
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, OpeningWidgetReceiver::class.java))
 
@@ -42,17 +52,30 @@ class OpeningWidgetReceiver : AppWidgetProvider() {
             val scheme = oceanScheme(appearance.palette, dark)
             ids.forEach { id ->
                 val views = RemoteViews(context.packageName, R.layout.opening_widget)
-                views.setInt(R.id.opening_root, "setBackgroundColor", scheme.background.toArgb())
+                views.setImageViewBitmap(R.id.opening_shape, panel(scheme.background.toArgb()))
                 listOf(R.id.opening_label, R.id.opening_count).forEach { views.setTextColor(it, scheme.onBackground.toArgb()) }
                 listOf(R.id.opening_duration, R.id.opening_stamp).forEach { views.setTextColor(it, scheme.onSurfaceVariant.toArgb()) }
                 views.setTextColor(R.id.opening_configure, scheme.primary.toArgb())
+                views.setTextColor(R.id.opening_refresh, scheme.primary.toArgb())
+                val refresh = Intent(context, OpeningWidgetReceiver::class.java).setAction(REFRESH)
+                    .setData(Uri.parse("scaevo://widget/opening/$id/refresh"))
+                views.setOnClickPendingIntent(R.id.opening_refresh, PendingIntent.getBroadcast(
+                    context, id, refresh, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 views.setOnClickPendingIntent(R.id.opening_root, dashboard(context, id))
                 views.setOnClickPendingIntent(R.id.opening_configure, widgetConfigureIntent(context, id, WidgetTarget.Opening))
                 render(context, views, day, selectedPackages[id], excluded)
-                val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 100)
-                views.setViewVisibility(R.id.opening_stamp, if (height >= 130 && day != null) View.VISIBLE else View.GONE)
                 manager.updateAppWidget(id, views)
             }
+        }
+
+        private fun panel(color: Int): Bitmap {
+            val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            val path = Path().apply {
+                moveTo(0f, 0f); lineTo(104f, 0f); lineTo(128f, 24f)
+                lineTo(128f, 128f); lineTo(0f, 128f); close()
+            }
+            Canvas(bitmap).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+            return bitmap
         }
 
         private fun dashboard(context: Context, id: Int): PendingIntent =

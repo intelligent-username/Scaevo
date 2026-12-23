@@ -27,6 +27,10 @@ import java.time.ZoneId
 import java.util.Date
 
 class TimeMapWidgetReceiver : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_REFRESH) WidgetRefreshWorker.refresh(context)
+    }
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
     override fun onDisabled(context: Context) = WidgetRefreshWorker.cancel(context)
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = WidgetRefreshWorker.refresh(context)
@@ -34,6 +38,7 @@ class TimeMapWidgetReceiver : AppWidgetProvider() {
         WidgetRefreshWorker.refresh(context)
 
     companion object {
+        private const val ACTION_REFRESH = "com.scaevo.widget.REFRESH_TIME_MAP"
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, TimeMapWidgetReceiver::class.java))
 
@@ -43,12 +48,17 @@ class TimeMapWidgetReceiver : AppWidgetProvider() {
             ids.forEach { id ->
                 val width = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val views = RemoteViews(context.packageName, R.layout.time_map_widget)
-                views.setInt(R.id.time_map_root, "setBackgroundColor", scheme.background.toArgb())
+                views.setInt(R.id.time_map_surface, "setColorFilter", scheme.background.toArgb())
                 views.setTextColor(R.id.time_map_title, scheme.onBackground.toArgb())
                 views.setTextColor(R.id.time_map_status, scheme.onSurfaceVariant.toArgb())
-                views.setTextColor(R.id.time_map_markers, scheme.onSurfaceVariant.toArgb())
+                views.setTextColor(R.id.time_map_refresh, scheme.onBackground.toArgb())
                 views.setOnClickPendingIntent(R.id.time_map_root, dashboard(context, id))
-                render(context, views, day, width, scheme.primary.toArgb(), scheme.onSurfaceVariant.toArgb())
+                views.setOnClickPendingIntent(R.id.time_map_refresh, refresh(context, id))
+                val background = scheme.background.toArgb()
+                val ink = scheme.onBackground.toArgb()
+                val primary = scheme.primary.toArgb()
+                val accent = if (ColorUtils.calculateContrast(primary, background) >= 3.0) primary else ink
+                render(context, views, day, width, accent, ink)
                 manager.updateAppWidget(id, views)
             }
         }
@@ -59,9 +69,13 @@ class TimeMapWidgetReceiver : AppWidgetProvider() {
                 .putExtra("shortcut", "dashboard").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
+        private fun refresh(context: Context, id: Int): PendingIntent =
+            PendingIntent.getBroadcast(context, id, Intent(context, TimeMapWidgetReceiver::class.java)
+                .setAction(ACTION_REFRESH).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
         private fun render(context: Context, views: RemoteViews, day: UsageDay?, width: Int, accent: Int, muted: Int) {
             views.setViewVisibility(R.id.time_map_image, if (day == null) View.GONE else View.VISIBLE)
-            views.setViewVisibility(R.id.time_map_markers, if (day != null && width >= 220) View.VISIBLE else View.GONE)
             if (day == null) {
                 views.setTextViewText(R.id.time_map_status, context.getString(R.string.time_map_widget_access))
                 return
@@ -83,18 +97,35 @@ class TimeMapWidgetReceiver : AppWidgetProvider() {
         private fun mapBitmap(hours: List<TimeMapHour>, narrow: Boolean, accent: Int, muted: Int): Bitmap {
             val columns = if (narrow) 12 else 24
             val rows = if (narrow) 2 else 1
-            val bitmap = Bitmap.createBitmap(columns * 16, rows * 24, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(columns * 32, rows * 64, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             hours.forEachIndexed { index, hour ->
-                val left = (index % columns * 16 + 2).toFloat()
-                val top = (index / columns * 24 + 2).toFloat()
-                paint.color = if (hour.future) muted else ColorUtils.blendARGB(muted, accent, hour.intensity)
-                paint.style = if (hour.future || hour.durationMs == 0L) Paint.Style.STROKE else Paint.Style.FILL
-                paint.strokeWidth = if (hour.current) 3f else 1f
-                canvas.drawRect(left, top, left + 11f, top + 17f, paint)
-                if (hour.current) canvas.drawCircle(left + 5.5f, top + 21f, 1.5f, paint)
-                if (hour.future) canvas.drawLine(left, top + 17f, left + 11f, top, paint)
+                val left = (index % columns * 32 + 4).toFloat()
+                val top = (index / columns * 64 + 4).toFloat()
+                paint.color = muted
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = if (hour.current) 4f else 2f
+                canvas.drawRect(left, top, left + 22f, top + 34f, paint)
+                if (!hour.future && hour.durationMs > 0L) {
+                    paint.color = accent
+                    paint.style = Paint.Style.FILL
+                    val fill = (hour.intensity * 28f).coerceAtLeast(3f)
+                    canvas.drawRect(left + 3f, top + 31f - fill, left + 19f, top + 31f, paint)
+                }
+                paint.color = muted
+                paint.style = Paint.Style.STROKE
+                if (hour.current) {
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(left + 11f, top + 42f, 3f, paint)
+                }
+                if (hour.future) canvas.drawLine(left, top + 34f, left + 22f, top, paint)
+                if (index % 6 == 0) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = muted
+                    paint.textSize = 14f
+                    canvas.drawText(index.toString().padStart(2, '0'), left, top + 56f, paint)
+                }
             }
             return bitmap
         }

@@ -31,6 +31,138 @@ private fun tokens(palette: Palette, dark: Boolean): Tokens = when (palette) {
 fun seriesColors(palette: Palette, dark: Boolean): List<Color> =
     tokens(palette, dark).series.map { Color(it) }
 
+private fun rgbToHsl(color: Color): Triple<Float, Float, Float> {
+    val r = color.red
+    val g = color.green
+    val b = color.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    val l = (max + min) / 2f
+    if (delta < 1e-4f) return Triple(0f, 0f, l.coerceIn(0f, 1f))
+    val s = delta / (1f - kotlin.math.abs(2f * l - 1f)).coerceAtLeast(1e-4f)
+    val raw = when (max) {
+        r -> ((g - b) / delta) % 6f
+        g -> (b - r) / delta + 2f
+        else -> (r - g) / delta + 4f
+    } * 60f
+    val h = (raw + 360f) % 360f
+    return Triple(h.coerceIn(0f, 360f), s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+private fun colorHue(color: Color): Float = rgbToHsl(color).first
+
+private fun boostForChart(color: Color, dark: Boolean): Color {
+    val (hue, saturation, lightness) = rgbToHsl(color)
+    return if (dark) {
+        Color.hsl(hue, maxOf(saturation, 0.80f), lightness.coerceIn(0.56f, 0.72f))
+    } else {
+        val targetLightness = if (hue in 40f..165f) lightness.coerceIn(0.32f, 0.39f)
+        else lightness.coerceIn(0.40f, 0.47f)
+        Color.hsl(hue, maxOf(saturation, 0.78f), targetLightness)
+    }
+}
+
+private fun circularHueDistance(a: Float, b: Float): Float {
+    val diff = kotlin.math.abs(a - b) % 360f
+    return minOf(diff, 360f - diff)
+}
+
+private fun nextDistinctHue(used: List<Float>): Float {
+    var bestHue = 0f
+    var bestScore = -1f
+    for (step in 0 until 72) {
+        val candidate = step * 5f
+        val score = used.minOfOrNull { circularHueDistance(candidate, it) } ?: 360f
+        if (score > bestScore) {
+            bestScore = score
+            bestHue = candidate
+        }
+    }
+    return bestHue
+}
+
+private fun extraSeriesColor(hue: Float, dark: Boolean): Color {
+    val (saturation, lightness) = when {
+        dark && hue in 205f..290f -> 0.86f to 0.70f
+        dark && hue in 45f..150f -> 0.86f to 0.62f
+        dark -> 0.86f to 0.65f
+        hue in 40f..70f -> 0.88f to 0.39f
+        hue in 71f..165f -> 0.80f to 0.35f
+        else -> 0.82f to 0.44f
+    }
+    return Color.hsl(hue, saturation, lightness)
+}
+
+private fun extendedSeriesColors(palette: Palette, dark: Boolean, count: Int = 12): List<Color> {
+    val base = tokens(palette, dark).series.map { boostForChart(Color(it), dark) }
+    if (count <= base.size) return base
+    val result = base.toMutableList()
+    val usedHues = base.map(::colorHue).toMutableList()
+    while (result.size < count) {
+        val hue = nextDistinctHue(usedHues)
+        usedHues += hue
+        result += extraSeriesColor(hue, dark)
+    }
+    return result
+}
+
+private fun starterColorIndex(id: String): Int? = when (id) {
+    "@autoSocial" -> 0
+    "@autoProductivity", "@autoWork" -> 1
+    "@autoVideo", "@autoEntertainment" -> 2
+    "@autoWeb", "@autoGames" -> 3
+    "@autoFinance" -> 4
+    "@autoMusic", "@autoAudio" -> 5
+    "@autoReading", "@autoNews" -> 6
+    "@autoPhotos" -> 7
+    "@autoTravel", "@autoMaps" -> 8
+    "@autoHealth" -> 9
+    "@autoShopping" -> 10
+    "@autoLearning", "@autoTools" -> 11
+    else -> null
+}
+
+fun assignSeriesColors(ids: List<String>, palette: Palette, dark: Boolean): Map<String, Color> {
+    val base = tokens(palette, dark).series.map { boostForChart(Color(it), dark) }
+    val result = LinkedHashMap<String, Color>(ids.size)
+    val claimedBase = BooleanArray(base.size)
+    val usedHues = base.map(::colorHue).toMutableList()
+    val uniqueIds = ids.distinct()
+    for (id in uniqueIds) {
+        val slot = starterColorIndex(id) ?: continue
+        if (slot in base.indices && !claimedBase[slot]) {
+            claimedBase[slot] = true
+            result[id] = base[slot]
+        }
+    }
+    val remaining = uniqueIds.filter { it !in result }.sortedBy { id ->
+        if (id.isBlank() || id.equals("other", ignoreCase = true)) 1 else 0
+    }
+    for (id in remaining) {
+        val freeSlot = claimedBase.indexOfFirst { !it }
+        if (freeSlot >= 0) {
+            claimedBase[freeSlot] = true
+            result[id] = base[freeSlot]
+        } else {
+            val hue = nextDistinctHue(usedHues)
+            usedHues += hue
+            result[id] = extraSeriesColor(hue, dark)
+        }
+    }
+    return result
+}
+
+@Composable
+fun rememberChartColors(ids: List<String>): Map<String, Color> {
+    val appearance = LocalAppearance.current
+    val scheme = MaterialTheme.colorScheme
+    return remember(ids, scheme.background, appearance.palette) {
+        val dark = scheme.background == Color(tokens(appearance.palette, true).canvas)
+        assignSeriesColors(ids, appearance.palette, dark)
+    }
+}
+
 fun oceanScheme(palette: Palette, dark: Boolean): ColorScheme {
     val t = tokens(palette, dark)
     val base = if (dark) darkColorScheme() else lightColorScheme()
@@ -50,19 +182,12 @@ fun oceanScheme(palette: Palette, dark: Boolean): ColorScheme {
 fun seriesColor(id: String): Color {
     val appearance = LocalAppearance.current
     val scheme = MaterialTheme.colorScheme
-    if (id.isBlank() || id.equals("other", ignoreCase = true)) return scheme.onSurfaceVariant
-    return remember(id, scheme, appearance.palette) {
+    return remember(id, scheme.background, appearance.palette) {
         val dark = scheme.background == Color(tokens(appearance.palette, true).canvas)
-        val colors = tokens(appearance.palette, dark).series
-        val index = when (id) {
-            "@autoSocial" -> 0
-            "@autoProductivity", "@autoWork" -> 1
-            "@autoVideo", "@autoEntertainment" -> 2
-            "@autoWeb", "@autoGames" -> 3
-            "@autoFinance" -> 4
-            else -> (id.hashCode() and Int.MAX_VALUE) % colors.size
-        }
-        Color(colors[index])
+        val colors = extendedSeriesColors(appearance.palette, dark, 12)
+        val index = if (id.isBlank() || id.equals("other", ignoreCase = true)) 5
+        else starterColorIndex(id) ?: (5 + (id.hashCode() and Int.MAX_VALUE) % (colors.size - 5))
+        colors[index]
     }
 }
 

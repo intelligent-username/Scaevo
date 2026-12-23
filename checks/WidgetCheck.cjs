@@ -6,6 +6,14 @@ const { mkdirSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const phase = process.argv[2] || 'verify';
 const dir = path.join(require('node:os').tmpdir(), 'opencode', 'scaevo-widget', phase);
+const pickerVariants={
+  budget:[[200,180],[220,200],[320,250]],
+  focus:[[220,250],[250,250],[320,300]],
+  time_map:[[180,150],[250,150],[320,200]],
+  opening:[[280,280],[280,280],[320,340]],
+  weekly:[[300,300],[320,300],[400,360],[320,240,[1]]],
+  usual:[[320,320],[320,320],[380,380]]
+};
 mkdirSync(dir, {recursive:true});
 
 async function check(browser) {
@@ -37,9 +45,9 @@ async function check(browser) {
   const after=await time();
   console.log('refresh',before,after);
   if(phase==='verify'){
-    assert.equal(before,after,'refresh keeps the date-only label');
+    assert.notEqual(before,after,'refresh advances the snapshot timestamp');
     assert.equal(await page.evaluate(()=>fixtureClock),clockBefore+60000,'refresh advances the sample clock');
-    assert.doesNotMatch(after,/\d{1,2}:\d{2}/);
+    assert.match(after,/As of .+ \d{1,2}:\d{2}/);
   }
   for(const route of ['Focus','Budgets','Home']){
     await card.locator(`[data-demo-route="${route}"]`).tap();
@@ -57,12 +65,12 @@ async function check(browser) {
     for(let p=0;p<palettes.length;p++)for(const bright of [false,true]){
       palette=p;light=bright;theme();
       for(const [w,h] of sizes)for(const scale of [1,1.3,2])for(const rows of [null,[],data,long]){
-        stage.innerHTML=widgetCard(w,h,rows,'23 Dec',scale);
+        stage.innerHTML=widgetCard(w,h,rows,widgetStamp(fixtureClock),scale);
         const widget=stage.querySelector('.widget');
         const box=widget.getBoundingClientRect();
         const buttons=[...widget.querySelectorAll('button')];
         const bars=[...widget.querySelectorAll('i')];
-        const labels=[...widget.querySelectorAll('small,strong,footer span,.widget-row b')];
+        const labels=[...widget.querySelectorAll('strong,footer span,.widget-row b')];
         const total=(rows||[]).reduce((n,a)=>n+a.minutes,0);
         const sorted=(rows||[]).slice().sort((a,b)=>b.minutes-a.minutes);
         const issue=widget.scrollHeight>h+1 || widget.scrollWidth>w+1 ? 'overflow':
@@ -83,7 +91,7 @@ async function check(browser) {
   const detail=await page.evaluate(()=>{
     palette=0;light=false;theme();
     const stage=$('#screen .widget-stage');
-    stage.innerHTML=widgetCard(250,200,dayRows(0),'23 Dec');
+    stage.innerHTML=widgetCard(250,200,dayRows(0),widgetStamp(fixtureClock));
     const widget=stage.querySelector('.widget'),box=widget.getBoundingClientRect();
     const reload=widget.querySelector('.widget-reload'),rs=getComputedStyle(reload),rb=reload.getBoundingClientRect();
     return {
@@ -115,7 +123,7 @@ async function check(browser) {
     // The studio keeps its second stylesheet in the body, outside the phone.
     document.body.style.background='transparent';
     for(const el of document.body.children)if(el.tagName!=='STYLE')el.style.display='none';
-    document.body.insertAdjacentHTML('beforeend',widgetCard(250,200,rows,'23 Dec'));
+    document.body.insertAdjacentHTML('beforeend',widgetCard(250,200,rows,widgetStamp(fixtureClock)));
   });
   card=page.locator('body > .widget');
   await page.mouse.move(1000,800);
@@ -127,35 +135,78 @@ async function check(browser) {
   console.log('picker preview [width,height,bar,footer offset,color]',geometry);
   if(phase==='verify')assert.deepEqual(geometry,[250,200,16,0,'rgb(12, 27, 37)']);
   await shot('preview');
+  if(phase==='generate')await card.screenshot({
+    path:path.resolve(__dirname,'../app/src/main/res/drawable-nodpi/widget_preview.png'),
+    animations:'disabled',omitBackground:true
+  });
 }
 
 async function checkPickerFixtures(page) {
-  const observations=await page.evaluate(()=>{
-    const sizes={budget:[[250,100],[180,100],[320,150]],focus:[[250,100],[180,80],[320,150]],
-      time_map:[[250,100],[150,100],[320,150]],opening:[[180,100],[150,100],[250,150]],
-      weekly:[[250,150],[180,100],[320,200]],usual:[[250,100],[180,80],[320,150]]};
+  const observations=await page.evaluate(sizes=>{
     const stage=document.createElement('div');
     document.body.append(stage);
     const issues=[];
     for(let p=0;p<palettes.length;p++)for(const bright of [false,true]){
       palette=p;light=bright;theme();
-      for(const [type,variants] of Object.entries(sizes))for(const [width,height] of variants){
-        stage.innerHTML=pickerFixture(type,width,height);
+      for(const [type,variants] of Object.entries(sizes))for(const [width,height,scales=[1,2]] of variants)for(const scale of scales){
+        stage.innerHTML=pickerFixture(type,width,height,scale);
         const fixture=stage.firstElementChild;
+        const details=()=>{
+          const rect=element=>{
+            const r=element.getBoundingClientRect();
+            return {x:r.x,y:r.y,width:r.width,height:r.height,
+              scrollWidth:element.scrollWidth,scrollHeight:element.scrollHeight};
+          };
+          return {
+            fixture:rect(fixture),
+            children:[...fixture.children].map(element=>({class:element.className,...rect(element)})),
+            refresh:rect(fixture.querySelector('[aria-label="Refresh"]')),
+            stamp:rect(fixture.querySelector('.picker-stamp'))
+          };
+        };
         if(fixture.offsetWidth!==width||fixture.offsetHeight!==height||
-          fixture.scrollWidth>width+1||fixture.scrollHeight>height+1)issues.push([type,width,height,p,bright]);
+          fixture.scrollWidth>width+1||fixture.scrollHeight>height+1)issues.push([type,width,height,p,bright,scale,details()]);
         if(type==='time_map'&&fixture.querySelectorAll('.picker-hours i').length!==24)issues.push(['hours']);
         if(type==='weekly'&&fixture.querySelectorAll('.picker-day').length!==7)issues.push(['days']);
+        const stamp=fixture.querySelector('.picker-stamp'),refresh=fixture.querySelector('[aria-label="Refresh"]');
+        const box=fixture.getBoundingClientRect(),sb=stamp.getBoundingClientRect(),rb=refresh.getBoundingClientRect();
+        if(rb.width<48||rb.height<48||sb.bottom>box.bottom+1||sb.right>box.right+1||sb.left<box.left)
+          issues.push(['controls',type,width,height,p,bright,scale,details()]);
+        if(sb.top<rb.bottom&&sb.bottom>rb.top&&sb.left<rb.right&&sb.right>rb.left)
+          issues.push(['overlap',type,width,height,p,bright,scale]);
+        const head=fixture.querySelector('.picker-head').getBoundingClientRect();
+        const title=fixture.querySelector('.picker-title').getBoundingClientRect();
+        if(title.top<head.top-1||title.bottom>head.bottom+1||title.right>rb.left+1)
+          issues.push(['header',type,width,height,p,bright,scale,details()]);
+        const content=fixture.querySelector('.picker-value');
+        if(content){
+          const valueBox=content.getBoundingClientRect();
+          if(valueBox.top<head.bottom-1||valueBox.bottom>sb.top+1||
+            content.scrollWidth>content.clientWidth+1||content.scrollHeight>content.clientHeight+1)
+            issues.push(['value',type,width,height,p,bright,scale,details()]);
+        }
+        const chartBox=fixture.querySelector('.picker-week')?.getBoundingClientRect();
+        if(chartBox&&chartBox.height<=20*scale)
+          issues.push(['chart-height',type,width,height,p,bright,scale,details()]);
+        const inset=type==='time_map'?24:['focus','opening'].includes(type)?8:type==='budget'?12:16;
+        if(Math.abs(box.right-sb.right-inset)>1)
+          issues.push(['stamp',type,width,height]);
+        if(type==='time_map'||type==='weekly'){
+          const colors=palettes[p][bright?2:1].split(' ');
+          const chart=getComputedStyle(fixture).getPropertyValue('--chart').trim().slice(1);
+          const a=luminance(colors[0]),b=luminance(chart);
+          if((Math.max(a,b)+.05)/(Math.min(a,b)+.05)<3)issues.push(['contrast',type,p,bright]);
+        }
       }
     }
     stage.remove();
     palette=0;light=false;theme();
     return issues;
-  });
+  },pickerVariants);
   if(phase==='verify')assert.deepEqual(observations,[],'picker fixture geometry');
   for(const [type,width,height] of [
-    ['budget',250,100],['focus',250,100],['time_map',250,100],
-    ['opening',180,100],['weekly',250,150],['usual',250,100]
+    ['budget',220,200],['focus',250,250],['time_map',250,150],
+    ['opening',280,280],['weekly',320,300],['usual',320,320]
   ]){
     await page.evaluate(({type,width,height})=>{
       document.querySelectorAll('.picker-capture').forEach(el=>el.remove());
@@ -169,7 +220,28 @@ async function checkPickerFixtures(page) {
       animations:'disabled',omitBackground:true
     });
   }
+  if(phase==='capture')await capturePickerVariants(page,[
+    ['usage',[[160,72],[250,200],[310,296]]],...Object.entries(pickerVariants)
+  ]);
   await page.locator('body > .picker-capture').evaluate(el=>el.remove());
+}
+
+async function capturePickerVariants(page,variants){
+  for(let paletteIndex=0;paletteIndex<6;paletteIndex++)for(const bright of [false,true])
+    for(const [type,sizes] of variants)for(const [width,height,scales=[1,2]] of sizes)for(const scale of scales){
+      await page.evaluate(({paletteIndex,bright,type,width,height,scale})=>{
+        palette=paletteIndex;light=bright;theme();
+        document.querySelectorAll('.picker-capture').forEach(el=>el.remove());
+        const fixture=type==='usage'?widgetCard(width,height,dayRows(0),widgetStamp(fixtureClock),scale)
+          .replace('class="widget"','class="widget picker-capture"'):
+          pickerFixture(type,width,height,scale).replace('picker-fixture','picker-fixture picker-capture');
+        document.body.insertAdjacentHTML('beforeend',fixture);
+      },{paletteIndex,bright,type,width,height,scale});
+      await page.locator('body > .picker-capture').screenshot({
+        path:path.join(dir,`${type}-${width}x${height}-${scale}x-p${paletteIndex}-${bright?'light':'dark'}.png`),
+        animations:'disabled',omitBackground:true
+      });
+    }
 }
 
 (async()=>{

@@ -11,9 +11,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.Bundle
 import android.text.format.DateFormat
-import android.view.View
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import com.scaevo.MainActivity
 import com.scaevo.R
 import com.scaevo.data.repository.UsageDay
@@ -53,6 +53,10 @@ internal fun historyStamp(context: Context, at: Instant, zone: ZoneId): String {
 }
 
 class WeeklyWidgetReceiver : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_REFRESH) WidgetRefreshWorker.refresh(context)
+    }
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
     override fun onDisabled(context: Context) = WidgetRefreshWorker.cancel(context)
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
@@ -61,6 +65,7 @@ class WeeklyWidgetReceiver : AppWidgetProvider() {
         WidgetRefreshWorker.refresh(context)
 
     companion object {
+        private const val ACTION_REFRESH = "com.scaevo.widget.REFRESH_WEEKLY"
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, WeeklyWidgetReceiver::class.java))
 
@@ -71,13 +76,19 @@ class WeeklyWidgetReceiver : AppWidgetProvider() {
             val scheme = oceanScheme(appearance.palette, dark)
             val ink = scheme.onBackground.toArgb()
             val muted = scheme.onSurfaceVariant.toArgb()
-            val accent = scheme.primary.toArgb()
+            val primary = scheme.primary.toArgb()
+            val accent = if (ColorUtils.calculateContrast(primary, scheme.background.toArgb()) >= 3.0) primary else ink
             ids.forEach { id ->
                 val views = RemoteViews(context.packageName, R.layout.weekly_widget)
                 views.setInt(R.id.weekly_widget_root, "setBackgroundColor", scheme.background.toArgb())
                 views.setTextColor(R.id.weekly_widget_title, muted)
                 views.setTextColor(R.id.weekly_widget_total, ink)
                 views.setTextColor(R.id.weekly_widget_stamp, muted)
+                views.setTextColor(R.id.weekly_widget_refresh, ink)
+                views.setOnClickPendingIntent(R.id.weekly_widget_refresh, PendingIntent.getBroadcast(
+                    context, id, Intent(context, WeeklyWidgetReceiver::class.java)
+                        .setAction(ACTION_REFRESH).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
                 val total = week.totalMs?.let { formatDuration(it) }
                 views.setTextViewText(R.id.weekly_widget_total, when {
                     total == null -> context.getString(R.string.history_widget_unavailable)
@@ -86,13 +97,10 @@ class WeeklyWidgetReceiver : AppWidgetProvider() {
                 })
                 views.setTextViewText(R.id.weekly_widget_stamp, historyStamp(context, asOf, zone))
                 views.setOnClickPendingIntent(R.id.weekly_widget_root, historyLaunch(context))
-                val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 150)
-                views.setViewVisibility(R.id.weekly_widget_title, if (height < 140) View.GONE else View.VISIBLE)
-                views.setViewVisibility(R.id.weekly_widget_stamp, if (height < 130) View.GONE else View.VISIBLE)
                 views.removeAllViews(R.id.weekly_widget_days)
                 val peak = week.days.mapNotNull { it.totalMs }.maxOrNull() ?: 0L
                 week.days.forEach { day -> views.addView(R.id.weekly_widget_days,
-                    dayView(context, day, today, peak, ink, accent)) }
+                    dayView(context, day, today, peak, ink, if (day.date == today) ink else accent)) }
                 manager.updateAppWidget(id, views)
             }
         }

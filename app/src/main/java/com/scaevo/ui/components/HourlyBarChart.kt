@@ -21,8 +21,23 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF
+import android.graphics.Typeface
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.sp
 import com.scaevo.ui.theme.LocalAppearance
-import com.scaevo.ui.theme.seriesColor
+import com.scaevo.ui.theme.rememberChartColors
 import com.scaevo.data.settings.DensityMode
 import com.scaevo.data.settings.MainGraph
 import com.scaevo.ui.report.Report
@@ -40,17 +55,51 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import com.scaevo.data.db.entity.DailyUsageStat
 import com.scaevo.ui.utils.formatDuration
-import kotlin.math.roundToInt
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class HourSeries(val label: String, val values: LongArray, val color: Color, val symbol: String? = null)
 
-private fun ringHit(point: Offset, size: Size, slices: List<HourSeries>, total: Long): Int? {
-    val dx = point.x - size.width / 2
-    val dy = point.y - size.height / 2
+private class RingCallout(
+    val index: Int,
+    val midDeg: Float,
+    val midRad: Double,
+    val isRight: Boolean,
+    val nameLayout: TextLayoutResult,
+    val shareLayout: TextLayoutResult,
+    val labelWidth: Int,
+    val labelHeight: Int,
+    val naturalY: Float,
+    var labelY: Float
+)
+
+private class RingLabelPlan(
+    val cx: Float,
+    val cy: Float,
+    val canvasHeightPx: Float,
+    val outerR: Float,
+    val midR: Float,
+    val innerR: Float,
+    val stroke: Float,
+    val selectedExtra: Float,
+    val connectorGap: Float,
+    val insideLabels: Map<Int, Float>,
+    val callouts: List<RingCallout>,
+    val hitRects: Map<Int, Rect>
+)
+
+private fun ringHit(point: Offset, plan: RingLabelPlan, slices: List<HourSeries>, total: Long): Int? {
+    for ((index, rect) in plan.hitRects) {
+        if (rect.contains(point)) return index
+    }
+    val dx = point.x - plan.cx
+    val dy = point.y - plan.cy
     val radius = sqrt(dx * dx + dy * dy)
-    if (radius !in (size.minDimension * .26f)..(size.minDimension * .5f) || total <= 0) return null
+    if (radius !in plan.innerR..(plan.outerR + plan.selectedExtra / 2f) || total <= 0) return null
     val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 450f) % 360f
     var start = 0f
     for ((index, slice) in slices.withIndex()) {
@@ -95,16 +144,20 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         }
     }
     val names = remember(data) { data.settings.names.ifEmpty { data.apps.associate { it.packageName to it.appLabel } } }
+    val groupColors = rememberChartColors(groups.keys.toList())
     if (data.total == 0L) {
         Text(if (data.missing == data.days.size) "No recorded usage data" else "No tracked time", color = colors.onSurfaceVariant)
         return
     }
     if (appearance.graph == MainGraph.Ring) {
-        val slices = groups.map { (id, apps) ->
-            HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }),
-                seriesColor(id), data.settings.icons[id])
-        }.filter { it.values[0] > 0L }.sortedByDescending { it.values[0] }
+        val slices = remember(groups, names, groupColors, data.settings.icons) {
+            groups.map { (id, apps) ->
+                HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }),
+                    groupColors[id] ?: colors.primary, data.settings.icons[id])
+            }.filter { it.values[0] > 0L }.sortedByDescending { it.values[0] }
+        }
         var sliceIndex by remember(data) { mutableIntStateOf(0) }
+        if (sliceIndex !in slices.indices) sliceIndex = 0
         fun share(group: HourSeries): String {
             val percent = 100.0 * group.values[0] / data.total
             return when {
@@ -114,57 +167,208 @@ fun UsageGraph(data: Report, weekly: Boolean) {
             }
         }
         val current = slices[sliceIndex]
-        Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            ChartTouchArea(data, Modifier.widthIn(max = 224.dp).fillMaxWidth().aspectRatio(1f), hit = { point, size ->
-                ringHit(point, size, slices, data.total)?.let { index ->
+        val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
+        val insidePaint = remember(density.density, density.fontScale) {
+            AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                textSize = with(density) { 11.sp.toPx() }
+                textAlign = AndroidPaint.Align.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+        }
+        val calloutNameStyle = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 11.sp, lineHeight = 12.5.sp, fontWeight = FontWeight.Medium
+        )
+        val calloutShareStyle = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.sp, lineHeight = 11.5.sp
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            val widthPx = with(density) { maxWidth.toPx() }
+            val plan = remember(slices, data.total, widthPx, density.density, density.fontScale, calloutNameStyle, calloutShareStyle) {
+                val outerDiameter = minOf(widthPx * 0.50f, with(density) { 184.dp.toPx() })
+                val stroke = (outerDiameter * 0.20f).coerceIn(with(density) { 26.dp.toPx() }, with(density) { 38.dp.toPx() })
+                val selectedExtra = with(density) { 5.dp.toPx() }
+                val outerR = outerDiameter / 2f
+                val midR = outerR - stroke / 2f
+                val innerR = (outerR - stroke - selectedExtra / 2f).coerceAtLeast(with(density) { 36.dp.toPx() })
+                val connectorGap = with(density) { 16.dp.toPx() }
+                val sideSpace = (widthPx - outerDiameter) / 2f
+                val labelMaxW = (sideSpace - connectorGap).coerceAtLeast(with(density) { 40.dp.toPx() }).roundToInt()
+                val textHeight = insidePaint.fontMetrics.descent - insidePaint.fontMetrics.ascent
+                val insideFitsHeight = textHeight + with(density) { 5.dp.toPx() } <= stroke
+                val insidePadX = with(density) { 10.dp.toPx() }
+                val labelGap = with(density) { 6.dp.toPx() }
+                val insideLabels = LinkedHashMap<Int, Float>()
+                val callouts = mutableListOf<RingCallout>()
+                var start = -90f
+                slices.forEachIndexed { index, slice ->
+                    val angle = 360f * slice.values[0] / data.total
+                    val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
+                    val usableSweep = (angle - gap).coerceAtLeast(0f)
+                    val midDeg = if (angle >= 359.5f) 270f else ((start + usableSweep / 2f) % 360f + 360f) % 360f
+                    val insideText = "${slice.label} · ${share(slice)}"
+                    val arcLength = midR * Math.toRadians(minOf(usableSweep, 170f).toDouble()).toFloat()
+                    if (insideFitsHeight && usableSweep >= 22f && insidePaint.measureText(insideText) + insidePadX <= arcLength) {
+                        insideLabels[index] = midDeg
+                    } else {
+                        val midRad = Math.toRadians(midDeg.toDouble())
+                        val isRight = cos(midRad) >= 0.0
+                        val align = if (isRight) TextAlign.Start else TextAlign.End
+                        val nameLayout = textMeasurer.measure(
+                            slice.label,
+                            style = calloutNameStyle.copy(textAlign = align),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            constraints = Constraints(maxWidth = labelMaxW)
+                        )
+                        val shareLayout = textMeasurer.measure(
+                            share(slice),
+                            style = calloutShareStyle.copy(textAlign = align),
+                            maxLines = 1,
+                            constraints = Constraints(maxWidth = labelMaxW)
+                        )
+                        val w = maxOf(nameLayout.size.width, shareLayout.size.width)
+                        val h = nameLayout.size.height + shareLayout.size.height
+                        val natY = (sin(midRad) * (outerR + selectedExtra / 2f + with(density) { 6.dp.toPx() })).toFloat()
+                        callouts += RingCallout(index, midDeg, midRad, isRight, nameLayout, shareLayout, w, h, natY, natY)
+                    }
+                    start += angle
+                }
+                fun relaxSide(side: List<RingCallout>) {
+                    if (side.isEmpty()) return
+                    val sorted = side.sortedBy { it.naturalY }
+                    var cursor = Float.NEGATIVE_INFINITY
+                    for (item in sorted) {
+                        val half = item.labelHeight / 2f
+                        item.labelY = maxOf(item.naturalY, cursor + half)
+                        cursor = item.labelY + half + labelGap
+                    }
+                    val top = sorted.first().labelY - sorted.first().labelHeight / 2f
+                    val bottom = sorted.last().labelY + sorted.last().labelHeight / 2f
+                    val meanNat = sorted.map { it.naturalY }.average().toFloat()
+                    val meanPlaced = (top + bottom) / 2f
+                    val shift = (meanNat - meanPlaced).coerceIn(
+                        -(outerR + with(density) { 28.dp.toPx() }),
+                        outerR + with(density) { 28.dp.toPx() }
+                    )
+                    if (abs(shift) > 1f) {
+                        for (item in sorted) item.labelY += shift
+                    }
+                }
+                relaxSide(callouts.filter { it.isRight })
+                relaxSide(callouts.filter { !it.isRight })
+                val padY = with(density) { 10.dp.toPx() }
+                val ringExtent = outerR + selectedExtra / 2f + padY
+                val minExtent = minOf(-ringExtent, callouts.minOfOrNull { it.labelY - it.labelHeight / 2f - padY } ?: -ringExtent)
+                val maxExtent = maxOf(ringExtent, callouts.maxOfOrNull { it.labelY + it.labelHeight / 2f + padY } ?: ringExtent)
+                val cx = widthPx / 2f
+                val cy = -minExtent
+                val hitPad = with(density) { 4.dp.toPx() }
+                val hitRects = LinkedHashMap<Int, Rect>(callouts.size)
+                for (item in callouts) {
+                    val left = if (item.isRight) cx + outerR + connectorGap - hitPad
+                    else cx - outerR - connectorGap - item.labelWidth - hitPad
+                    val top = cy + item.labelY - item.labelHeight / 2f - hitPad
+                    hitRects[item.index] = Rect(left, top, left + item.labelWidth + 2 * hitPad, top + item.labelHeight + 2 * hitPad)
+                }
+                RingLabelPlan(cx, cy, maxExtent - minExtent, outerR, midR, innerR, stroke, selectedExtra, connectorGap, insideLabels, callouts, hitRects)
+            }
+            val canvasHeight = with(density) { plan.canvasHeightPx.toDp() }
+            val innerDiameter = (with(density) { (plan.innerR * 2f).toDp() } - 12.dp).coerceAtLeast(0.dp)
+            val centerTop = (with(density) { (plan.cy - plan.innerR).toDp() } + 6.dp).coerceAtLeast(0.dp)
+            val linePad = with(density) { 4.dp.toPx() }
+            val dotRadius = with(density) { 2.2.dp.toPx() }
+            val lineStroke = with(density) { 1.25.dp.toPx() }
+            val bendGap = with(density) { 6.dp.toPx() }
+            val baselineOffset = -(insidePaint.fontMetrics.ascent + insidePaint.fontMetrics.descent) / 2f
+            ChartTouchArea(data, Modifier.fillMaxWidth().height(canvasHeight), hit = { point, _ ->
+                ringHit(point, plan, slices, data.total)?.let { index ->
                     sliceIndex = index
                     val slice = slices[index]
                     "${slice.label}\n${formatDuration(slice.values[0])} · ${share(slice)}"
                 }
-            }) { touch -> Canvas(touch.semantics {
-                contentDescription = "${current.label}, ${share(current)}, ${formatDuration(current.values[0])}"
-            }) {
-                val margin = size.minDimension * .11f
-                val inset = Offset(margin, margin)
-                val bounds = Size(size.width - 2 * margin, size.height - 2 * margin)
-                var start = -90f
-                for ((index, slice) in slices.withIndex()) {
-                    val angle = 360f * slice.values[0] / data.total
-                    val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
-                    val stroke = size.minDimension * (if (index == sliceIndex) .16f else .12f)
-                    drawArc(slice.color, start, angle - gap, false, inset, bounds, style = Stroke(stroke))
-                    start += angle
-                }
-            }
-                Column(Modifier.fillMaxSize().clearAndSetSemantics {}, verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (LocalDensity.current.fontScale <= 1.4f) {
-                        Text(current.label, Modifier.fillMaxWidth(.52f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
-                    }
-                    Text(share(current), style = if (LocalDensity.current.fontScale > 1.4f)
-                        MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall)
-                    if (LocalDensity.current.fontScale <= 1.4f)
-                        Text(formatDuration(current.values[0]), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            slices.forEachIndexed { index, group ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .background(if (index == sliceIndex) colors.surfaceVariant else Color.Transparent, RoundedCornerShape(12.dp))
-                        .semantics { selected = index == sliceIndex }.clickable { sliceIndex = index }
-                        .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (group.symbol != null) CategoryIcon(group.symbol, Modifier.size(20.dp), group.color)
-                        else Box(Modifier.size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
-                        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                            Text(group.label, style = MaterialTheme.typography.bodyMedium)
-                            if (LocalDensity.current.fontScale > 1.3f)
-                                Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
+            }) { touch ->
+                Box(touch) {
+                    Canvas(Modifier.fillMaxSize().semantics {
+                        contentDescription = "${current.label}, ${share(current)}, ${formatDuration(current.values[0])}"
+                    }) {
+                    val inset = Offset(plan.cx - plan.midR, plan.cy - plan.midR)
+                    val bounds = Size(plan.midR * 2f, plan.midR * 2f)
+                    val oval = RectF(inset.x, inset.y, inset.x + bounds.width, inset.y + bounds.height)
+                    var start = -90f
+                    for ((index, slice) in slices.withIndex()) {
+                        val angle = 360f * slice.values[0] / data.total
+                        val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
+                        val stroke = plan.stroke + if (index == sliceIndex) plan.selectedExtra else 0f
+                        drawArc(slice.color, start, angle - gap, false, inset, bounds, style = Stroke(stroke))
+                        plan.insideLabels[index]?.let { midDeg ->
+                            val usableSweep = (angle - gap).coerceAtLeast(0f).coerceAtMost(170f)
+                            val textStart = midDeg - usableSweep / 2f
+                            val arcPath = AndroidPath().apply {
+                                if (midDeg > 0f && midDeg < 180f) {
+                                    addArc(oval, textStart + usableSweep, -usableSweep)
+                                } else {
+                                    addArc(oval, textStart, usableSweep)
+                                }
+                            }
+                            insidePaint.color = (if (slice.color.luminance() > 0.22f) Color(0xFF0C1820) else Color.White).toArgb()
+                            drawContext.canvas.nativeCanvas.drawTextOnPath(
+                                "${slice.label} · ${share(slice)}", arcPath, 0f, baselineOffset, insidePaint
+                            )
                         }
-                        if (LocalDensity.current.fontScale <= 1.3f)
-                            Text(formatDuration(group.values[0]), style = MaterialTheme.typography.labelLarge)
-                        Text(share(group), Modifier.padding(start = 8.dp).widthIn(min = 40.dp),
-                            textAlign = TextAlign.End, style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                        start += angle
                     }
+                    for (item in plan.callouts) {
+                        val slice = slices[item.index]
+                        val cosA = cos(item.midRad).toFloat()
+                        val sinA = sin(item.midRad).toFloat()
+                        val anchorR = plan.outerR + if (item.index == sliceIndex) plan.selectedExtra / 2f else 0f
+                        val anchorX = plan.cx + cosA * anchorR
+                        val anchorY = plan.cy + sinA * anchorR
+                        val bendR = plan.outerR + plan.selectedExtra / 2f + bendGap
+                        val bendX = plan.cx + cosA * bendR
+                        val bendY = plan.cy + sinA * bendR
+                        val endY = plan.cy + item.labelY
+                        val textX = if (item.isRight) plan.cx + plan.outerR + plan.connectorGap
+                        else plan.cx - plan.outerR - plan.connectorGap
+                        val endX = if (item.isRight) textX - linePad else textX + linePad
+                        val leader = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(anchorX, anchorY)
+                            lineTo(bendX, bendY)
+                            lineTo(endX, endY)
+                        }
+                        drawCircle(slice.color, dotRadius, Offset(anchorX, anchorY))
+                        drawPath(
+                            leader,
+                            slice.color.copy(alpha = 0.85f),
+                            style = Stroke(lineStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        val nameTop = endY - item.labelHeight / 2f
+                        val nameX = if (item.isRight) textX else textX - item.nameLayout.size.width
+                        val shareX = if (item.isRight) textX else textX - item.shareLayout.size.width
+                        drawText(item.nameLayout, color = colors.onSurface, topLeft = Offset(nameX, nameTop))
+                        drawText(
+                            item.shareLayout,
+                            color = colors.onSurfaceVariant,
+                            topLeft = Offset(shareX, nameTop + item.nameLayout.size.height)
+                        )
+                    }
+                }
+                    Column(
+                        Modifier.align(Alignment.TopCenter).padding(top = centerTop).size(innerDiameter).clearAndSetSemantics {},
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (density.fontScale <= 1.4f) {
+                            Text(current.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Text(share(current), maxLines = 1, style = if (density.fontScale > 1.4f)
+                            MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                        if (density.fontScale <= 1.4f)
+                            Text(formatDuration(current.values[0]), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
         }
         return
@@ -193,7 +397,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         result
     }
     val series = values.map { (id, bins) ->
-        HourSeries(names[id] ?: "Other", bins, seriesColor(id), data.settings.icons[id])
+        HourSeries(names[id] ?: "Other", bins, groupColors[id] ?: colors.primary, data.settings.icons[id])
     }
     val totals = remember(values) { LongArray(labels.size) { i -> values.values.sumOf { it[i] } } }
     val live = !weekly && day?.live == true
@@ -260,6 +464,7 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
             for (group in series) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (group.symbol != null) CategoryIcon(group.symbol, Modifier.padding(end = 8.dp).size(20.dp), group.color)
+                    else Box(Modifier.padding(end = 8.dp).size(10.dp).background(group.color, RoundedCornerShape(3.dp)))
                     Text(group.label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                     Text(if (hour in missing) "Missing" else formatDuration(group.values[hour]), style = MaterialTheme.typography.labelLarge)
                 }

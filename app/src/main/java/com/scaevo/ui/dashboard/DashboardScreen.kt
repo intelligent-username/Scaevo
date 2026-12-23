@@ -29,6 +29,7 @@ import com.scaevo.ui.report.Period
 import com.scaevo.ui.report.Report
 import com.scaevo.ui.report.ReportRange
 import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.rememberChartColors
 import com.scaevo.ui.theme.seriesColor
 import com.scaevo.ui.utils.formatDuration
 import kotlinx.coroutines.CancellationException
@@ -87,6 +88,13 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
         if (report == null || report.groups.isEmpty()) emptyMap()
         else matches.groupBy { report.policy.categories[it.packageName].orEmpty() }
     }
+    val chartIds = remember(report) {
+        if (report == null) emptyList()
+        else if (report.groups.isEmpty()) report.apps.map { it.packageName }
+        else report.groups.entries.sortedByDescending { entry -> entry.value.sumOf { it.totalForegroundMs } }
+            .map { it.key }
+    }
+    val chartColors = rememberChartColors(chartIds)
     val live = !weekly && range.start == today
     val period = if (live) "today" else if (weekly) "week" else "day"
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
@@ -137,11 +145,11 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
             if (matches.isEmpty()) item { Text(if (query.isBlank()) "No apps recorded" else "No matching apps") }
             if (report.groups.isEmpty()) items(matches, key = { it.packageName }) { app ->
                 RankedApp(app, report.total, limit = report.policy.limits[app.packageName]?.takeIf { live },
-                    color = seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
+                    color = chartColors[app.packageName] ?: seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
             } else items(report.groups.keys.filter { it in groups }, key = { "group:$it" }) { id ->
                 val members = report.groups.getValue(id)
                 val label = settings.names[id] ?: "Other"
-                val color = seriesColor(id)
+                val color = chartColors[id] ?: seriesColor(id)
                 val limit = report.policy.limits[id]?.takeIf { live }
                 val actual = members.sumOf { it.totalForegroundMs }
                 val offset = if (limit != null && limit > 0) report.policy.spentFloors[id] ?: 0L else 0L

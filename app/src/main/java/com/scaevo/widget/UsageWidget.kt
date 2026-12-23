@@ -10,7 +10,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.scaevo.MainActivity
@@ -24,9 +31,8 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.toBitmap
 import com.scaevo.ui.utils.formatDuration
 import com.scaevo.worker.WidgetRefreshWorker
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.util.Date
+import kotlin.math.ceil
 
 class UsageWidgetReceiver : AppWidgetProvider() {
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
@@ -109,32 +115,38 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                 canvas.restore()
                 return bitmap
             }
-            val scale = context.resources.configuration.fontScale.coerceIn(1f, 2f)
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun launch(code: Int, route: String) = PendingIntent.getActivity(context, code,
                 Intent(context, MainActivity::class.java).putExtra("shortcut", route)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
-            val refresh = PendingIntent.getBroadcast(context, 3,
-                Intent(context, UsageWidgetReceiver::class.java).setAction(REFRESH), flags)
             val apps = day?.apps.orEmpty().filter { it.totalForegroundMs > 0 }
             val total = day?.apps.orEmpty().sumOf { it.totalForegroundMs }
-            val stamp = day?.let { Instant.ofEpochMilli(it.asOfMs).atZone(ZoneId.systemDefault()) }
-            val date = stamp?.format(DateTimeFormatter.ofPattern("d MMM"))
+            val stamp = day?.let {
+                val date = Date(it.asOfMs)
+                context.getString(R.string.widget_b_usage_as_of,
+                    DateFormat.getDateFormat(context).format(date),
+                    DateFormat.getTimeFormat(context).format(date))
+            }
             ids.forEach { id ->
+                val refresh = PendingIntent.getBroadcast(context, id,
+                    Intent(context, UsageWidgetReceiver::class.java).setAction(REFRESH)
+                        .setData(Uri.parse("scaevo://widget/usage/$id/refresh")), flags)
                 val options = manager.getAppWidgetOptions(id)
                 val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
                 val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
                 val actions = height >= 120 && width >= 170
-                val header = 48
                 val actionBar = if (actions) 48 else 0
-                val pitch = (16 * scale).toInt() + 26
-                val available = height - header - actionBar
+                val header = headerSize(context, stamp ?: context.getString(R.string.app_name),
+                    width, height - actionBar)
+                val pitch = rowTextHeight(context) + 26
+                val available = height - header.second - actionBar
                 val rows = (available / pitch).coerceIn(0, 6)
                 val extra = if (rows > 0) (available - rows * pitch).coerceAtLeast(0) / rows else 0
                 val rowTop = ((8 + extra) * context.resources.displayMetrics.density).toInt()
                 val views = RemoteViews(context.packageName, R.layout.usage_widget).apply {
                     setInt(R.id.widget_root, "setBackgroundColor", background)
-                    setTextViewText(R.id.widget_time, date ?: context.getString(R.string.app_name))
+                    setTextViewText(R.id.widget_time, stamp ?: context.getString(R.string.app_name))
+                    setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, header.first)
                     setTextViewText(R.id.widget_total,
                         if (day == null) context.getString(R.string.widget_check_access) else formatDuration(total))
                     setTextColor(R.id.widget_total, ink)
@@ -150,7 +162,8 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                     removeAllViews(R.id.widget_apps)
                     apps.take(rows).forEach { app ->
                         val item = RemoteViews(context.packageName, R.layout.usage_widget_row)
-                        item.setViewPadding(R.id.widget_row_root, 0, rowTop, 0, 0)
+                        val inset = (4 * context.resources.displayMetrics.density).toInt()
+                        item.setViewPadding(R.id.widget_row_root, inset, rowTop, inset, 0)
                         item.setTextViewText(R.id.widget_label, app.appLabel)
                         item.setTextViewText(R.id.widget_duration, formatDuration(app.totalForegroundMs))
                         item.setTextColor(R.id.widget_label, ink)
@@ -170,6 +183,30 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                 }
                 manager.updateAppWidget(id, views)
             }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun headerSize(context: Context, text: String, width: Int, height: Int): Pair<Float, Int> {
+            val metrics = context.resources.displayMetrics
+            val textWidth = ((width - 80).coerceAtLeast(1) * metrics.density).toInt().coerceAtLeast(1)
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT }
+            for (size in 10 downTo 5) {
+                paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.toFloat(), metrics)
+                val layout = StaticLayout(text, paint, textWidth, Layout.Alignment.ALIGN_NORMAL, 1f, 0f, false)
+                val header = maxOf(48, 34 + ceil(layout.height / metrics.density).toInt())
+                if (header <= height || size == 5) return size.toFloat() to header
+            }
+            return 5f to 48
+        }
+
+        private fun rowTextHeight(context: Context): Int {
+            val metrics = context.resources.displayMetrics
+            val paint = Paint().apply {
+                textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, metrics)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            val font = paint.fontMetrics
+            return ceil((font.descent - font.ascent) / metrics.density).toInt().coerceAtLeast(16) + 2
         }
     }
 }

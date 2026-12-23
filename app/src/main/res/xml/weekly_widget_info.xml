@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="250dp" android:minHeight="150dp"
-    android:minResizeWidth="180dp" android:minResizeHeight="100dp"
+    android:minWidth="320dp" android:minHeight="300dp"
+    android:minResizeWidth="300dp" android:minResizeHeight="300dp"
     android:updatePeriodMillis="0" android:initialLayout="@layout/weekly_widget"
     android:previewImage="@drawable/weekly_widget_preview"
     android:description="@string/weekly_widget_description"
-    android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen" />
+    android:resizeMode="horizontal" android:widgetCategory="home_screen" />

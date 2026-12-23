@@ -44,43 +44,65 @@ class WidgetRefreshWorker @AssistedInject constructor(
         val today = now.atZone(zone).toLocalDate()
         val needDay = ids.usage.isNotEmpty() || ids.budget.isNotEmpty() || ids.map.isNotEmpty() ||
             ids.opening.isNotEmpty() || ids.weekly.isNotEmpty() || ids.usual.isNotEmpty()
-        val day = if (needDay) safely { repository.readDay(today, zone, now) } else null
-        val ruleState = if (needDay) safely { rules.refresh() } else null
-        val bankState = if (ids.focus.isNotEmpty()) safely { bank.projectedWhenReady() } else null
-        val reports = if (ids.weekly.isNotEmpty() || ids.usual.isNotEmpty()) safely {
+        val day = if (needDay) readSource { repository.readDay(today, zone, now) } else Source.Unavailable
+        val ruleState = if (needDay) readSource { rules.refresh() } else Source.Unavailable
+        val bankState = if (ids.focus.isNotEmpty()) readSource { bank.projectedWhenReady() } else Source.Unavailable
+        val reports = if (ids.weekly.isNotEmpty() || ids.usual.isNotEmpty()) readSource {
             history.read(ReportRange(Period.Custom, today.minusDays(7), today.minusDays(1)))
-        }.orEmpty() else emptyList()
-        val validDate = Instant.now().atZone(zone).toLocalDate() == today
-        if (!validDate) return Result.retry()
-        val validDay = day?.takeIf { it.date == today }
-        val days = widgetHistory(today, reports, validDay)
-        render(ids, validDay, ruleState, bankState, today, now, zone, days)
+        } else Source.Unavailable
+        if (!widgetSnapshotCurrent(zone, today, ZoneId.systemDefault(), Instant.now())) {
+            return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.success()
+        }
+        val validDay = day.valueOrNull()?.takeIf { it.date == today }
+        val days = widgetHistory(today, reports.valueOrNull().orEmpty(), validDay)
+        val stamp = validDay?.let { Instant.ofEpochMilli(it.asOfMs) } ?: now
+        render(ids, day, ruleState, bankState, reports, today, stamp, zone, days)
         return if (retryNeeded && runAttemptCount < MAX_RETRIES) Result.retry() else Result.success()
     }
 
-    private suspend fun render(ids: WidgetIds, day: com.scaevo.data.repository.UsageDay?,
-        ruleState: com.scaevo.blocking.RuleSettings?, bankState: com.scaevo.focus.BankState?,
+    private suspend fun render(ids: WidgetIds, daySource: Source<com.scaevo.data.repository.UsageDay?>,
+        ruleSource: Source<com.scaevo.blocking.RuleSettings>, bankSource: Source<com.scaevo.focus.BankState>,
+        historySource: Source<List<com.scaevo.ui.report.ReportDay>>,
         today: java.time.LocalDate, now: Instant, zone: ZoneId, days: List<WidgetHistoryDay>) {
         val context = applicationContext
         val appearance = settings.appearance.value
         val dark = appearance.mode.isDark(context.resources.configuration.uiMode and
             Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
         val config = WidgetConfigStore(context)
-        ids.usage.forEach { id -> safely { UsageWidgetReceiver.update(context, intArrayOf(id), day, dark,
+        val day = daySource.valueOrNull()?.takeIf { it.date == today }
+        val ruleState = ruleSource.valueOrNull()
+        if (daySource !is Source.Failed && ruleSource is Source.Success) ids.usage.forEach { id -> safely { UsageWidgetReceiver.update(context, intArrayOf(id), day, dark,
             appearance, ruleState?.policy()?.categories.orEmpty()) } }
-        ids.budget.forEach { id -> safely { BudgetWidgetReceiver.update(context, id,
+        if (daySource !is Source.Failed && ruleSource is Source.Success) ids.budget.forEach { id -> safely { BudgetWidgetReceiver.update(context, id,
             config.get(WidgetTarget.Budget, id), widgetConfigureIntent(context, id, WidgetTarget.Budget),
             ruleState, day, dark, appearance) } }
-        ids.focus.forEach { id -> safely { FocusWidgetReceiver.update(context, intArrayOf(id), bankState, dark, appearance) } }
-        ids.map.forEach { id -> safely { TimeMapWidgetReceiver.update(context, intArrayOf(id), day, dark, appearance) } }
-        ids.opening.forEach { id -> safely { OpeningWidgetReceiver.update(context, intArrayOf(id),
+        ids.focus.forEach { id -> safely {
+            FocusWidgetReceiver.update(context, intArrayOf(id), bankSource.valueOrNull(), dark, appearance)
+        } }
+        if (daySource !is Source.Failed) ids.map.forEach { id -> safely { TimeMapWidgetReceiver.update(context, intArrayOf(id), day, dark, appearance) } }
+        if (daySource !is Source.Failed && ruleSource is Source.Success) ids.opening.forEach { id -> safely { OpeningWidgetReceiver.update(context, intArrayOf(id),
             if (ruleState == null) null else day, dark,
             appearance, config.get(WidgetTarget.Opening, id)?.let { mapOf(id to it) }.orEmpty(),
             ruleState?.policy()?.excluded.orEmpty()) } }
-        ids.weekly.forEach { id -> safely { WeeklyWidgetReceiver.update(context, intArrayOf(id), today,
+        if (daySource !is Source.Failed && historySource is Source.Success) ids.weekly.forEach { id -> safely { WeeklyWidgetReceiver.update(context, intArrayOf(id), today,
             days, dark, appearance, now, zone) } }
-        ids.usual.forEach { id -> safely { UsualWidgetReceiver.update(context, intArrayOf(id), today,
+        if (daySource !is Source.Failed && historySource is Source.Success) ids.usual.forEach { id -> safely { UsualWidgetReceiver.update(context, intArrayOf(id), today,
             now.atZone(zone).hour, days, dark, appearance, now, zone) } }
+    }
+
+    private suspend fun <T> readSource(block: suspend () -> T): Source<T> {
+        coroutineContext.ensureActive()
+        return try {
+            Source.Success(block())
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            Log.w("WidgetRefresh", "Widget data read failed", failure)
+            if (permissionFailure(failure)) Source.Unavailable else {
+                retryNeeded = true
+                Source.Failed
+            }
+        }
     }
 
     private suspend fun <T> safely(block: suspend () -> T): T? {
@@ -116,6 +138,13 @@ class WidgetRefreshWorker @AssistedInject constructor(
                 OneTimeWorkRequestBuilder<WidgetRefreshWorker>().build())
         }
     }
+}
+
+private sealed class Source<out T> {
+    data class Success<T>(val value: T) : Source<T>()
+    object Unavailable : Source<Nothing>()
+    object Failed : Source<Nothing>()
+    fun valueOrNull(): T? = (this as? Success)?.value
 }
 
 private fun permissionFailure(failure: Throwable): Boolean {

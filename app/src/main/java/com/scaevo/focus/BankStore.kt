@@ -130,13 +130,20 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
     }
 
     private fun commitIfNeeded(original: BankLedger, updated: BankLedger, now: BankClock) {
-        val changed = original.state.running != updated.state.running ||
+        val stateChanged = original.state.running != updated.state.running ||
             original.state.mode != updated.state.mode || original.state.runId != updated.state.runId ||
-            original.state.completed != updated.state.completed || original.claimedRun != updated.claimedRun
-        if (changed || updated.state.running && now.elapsedMs - checkpointElapsed >= 30_000L) {
-            save(updated)
-            publish(updated)
-            if (changed) com.scaevo.worker.WidgetRefreshWorker.refresh(context)
+            original.state.completed != updated.state.completed
+        val claimChanged = original.claimedRun != updated.claimedRun
+        if (stateChanged || claimChanged || updated.state.running && now.elapsedMs - checkpointElapsed >= 30_000L) {
+            commitBankUpdate(
+                stateChanged,
+                save = { save(updated) },
+                publish = { publish(updated) },
+                refresh = { com.scaevo.worker.WidgetRefreshWorker.refresh(context) },
+                onFailure = { failure ->
+                    android.util.Log.w("FocusTimer", "Could not refresh widgets after timer update", failure)
+                }
+            )
         }
     }
 

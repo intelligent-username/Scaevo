@@ -7,6 +7,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.Uri
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.View
@@ -25,6 +29,10 @@ import java.time.ZonedDateTime
 import java.util.Date
 
 class BudgetWidgetReceiver : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == REFRESH) WidgetRefreshWorker.refresh(context)
+        else super.onReceive(context, intent)
+    }
     override fun onEnabled(context: Context) = WidgetRefreshWorker.schedule(context)
     override fun onDisabled(context: Context) = WidgetRefreshWorker.refresh(context)
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -37,6 +45,7 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
         WidgetRefreshWorker.refresh(context)
 
     companion object {
+        private const val REFRESH = "com.scaevo.widget.BUDGET_REFRESH"
         fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
             .getAppWidgetIds(ComponentName(context, BudgetWidgetReceiver::class.java))
 
@@ -44,7 +53,7 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                    settings: RuleSettings?, day: UsageDay?, dark: Boolean, appearance: Appearance) {
             val scheme = oceanScheme(appearance.palette, dark)
             val views = RemoteViews(context.packageName, R.layout.budget_widget)
-            views.setInt(R.id.budget_widget_root, "setBackgroundColor", scheme.background.toArgb())
+            views.setImageViewBitmap(R.id.budget_widget_shape, panel(scheme.background.toArgb()))
             listOf(R.id.budget_widget_title, R.id.budget_widget_status).forEach {
                 views.setTextColor(it, scheme.onBackground.toArgb())
             }
@@ -52,6 +61,11 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                 views.setTextColor(it, scheme.onSurfaceVariant.toArgb())
             }
             views.setTextColor(R.id.budget_widget_configure, scheme.primary.toArgb())
+            views.setTextColor(R.id.budget_widget_refresh, scheme.primary.toArgb())
+            val refresh = Intent(context, BudgetWidgetReceiver::class.java).setAction(REFRESH)
+                .setData(Uri.parse("scaevo://widget/budget/$id/refresh"))
+            views.setOnClickPendingIntent(R.id.budget_widget_refresh, PendingIntent.getBroadcast(
+                context, id, refresh, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             val intent = Intent(context, MainActivity::class.java)
                 .setAction("com.scaevo.widget.OPEN_BUDGET")
                 .putExtra("shortcut", "budgets")
@@ -62,12 +76,14 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                 configure ?: widgetConfigureIntent(context, id, WidgetTarget.Budget))
             render(context, views, target, settings, day)
             val manager = AppWidgetManager.getInstance(context)
-            val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 100)
-            if (height < 125) {
-                views.setViewVisibility(R.id.budget_widget_detail, View.GONE)
-                views.setViewVisibility(R.id.budget_widget_progress, View.GONE)
-            }
             manager.updateAppWidget(id, views)
+        }
+
+        private fun panel(color: Int): Bitmap {
+            val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+            Canvas(bitmap).drawRoundRect(0f, 0f, 128f, 128f, 20f, 20f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+            return bitmap
         }
 
         private fun label(context: Context, target: String, settings: RuleSettings): String? {

@@ -13,6 +13,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import com.scaevo.MainActivity
+import com.scaevo.worker.WidgetRefreshWorker
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -20,7 +21,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 
@@ -108,17 +109,27 @@ class BankAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            try {
-                withTimeout(8_000) {
-                    val store = EntryPointAccessors.fromApplication(context, BankAlarmEntryPoint::class.java).bankStore()
-                    store.dispatch(BankAction.Sync)
-                    BankAlerts.complete(context, store)
-                }
-            } catch (error: Exception) {
-                android.util.Log.w("FocusTimer", "Could not settle timer alarm", error)
-            } finally {
-                pending.finish()
-            }
+            settleBankAlarm(
+                settle = {
+                    val completed = withTimeoutOrNull(8_000) {
+                        val store = EntryPointAccessors.fromApplication(context, BankAlarmEntryPoint::class.java).bankStore()
+                        store.dispatch(BankAction.Sync)
+                        BankAlerts.complete(context, store)
+                        true
+                    }
+                    if (completed == null) {
+                        android.util.Log.w("FocusTimer", "Timed out settling timer alarm")
+                    }
+                },
+                onSettlementFailure = { error ->
+                    android.util.Log.w("FocusTimer", "Could not settle timer alarm", error)
+                },
+                refresh = { WidgetRefreshWorker.refresh(context) },
+                onRefreshFailure = { error ->
+                    android.util.Log.w("FocusTimer", "Could not refresh widgets after timer alarm", error)
+                },
+                finish = { pending.finish() }
+            )
         }
     }
 }
