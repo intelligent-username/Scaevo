@@ -3,6 +3,7 @@ package com.scaevo.ui.report
 import android.app.DatePickerDialog
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -123,15 +125,17 @@ fun ReportScreen(
                 else {
                     val known = data.days.size - data.missing
                     item {
+                        Text("Total usage", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                         Text(if (known == 0 && data.apps.isEmpty()) "No records" else formatDuration(data.total),
                             style = MaterialTheme.typography.displayMedium)
                         Text("$known of ${data.days.size} days recorded" +
                             if (data.missing > 0) " · Partial total" else if (data.days.any { it.live }) " · Through now" else "",
-                            color = colors.onSurfaceVariant)
+                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         if (known > 0) {
                             val opens = data.apps.sumOf { it.launchCount.toLong() }
                             Text(if (pkg == null) "$opens opens · ${data.days.sumOf { it.unlocks?.toLong() ?: 0L }} unlocks"
-                                else "$opens opens", Modifier.padding(vertical = 8.dp))
+                                else "$opens opens", Modifier.padding(top = 12.dp),
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                             val blocks = data.days.mapNotNull { it.blocks }.sum()
                             if (pkg == null && blocks > 0) Text("$blocks recorded blocks")
                         }
@@ -221,10 +225,11 @@ private fun InsightPanel(data: Report, pkg: String?) {
         ms == 0L -> "No change"
         else -> "${formatDuration(abs(ms))} ${if (ms > 0) "more" else "less"}"
     }
-    Surface(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = colors.surfaceVariant) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("What changed", style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceVariant) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("What changed", style = MaterialTheme.typography.titleLarge)
             if (days == 0) Text("No matching dates yet. Comparisons need records for both periods.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             else {
@@ -233,7 +238,11 @@ private fun InsightPanel(data: Report, pkg: String?) {
                 if (days < data.days.size || insights.matchedCutoff != null)
                     Text("Only matching dates and completed hours count toward this change.",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (pkg == null) {
+            }
+            }
+        }
+        if (days > 0 && pkg == null) {
+            InsightSection("Biggest changes", "Categories and apps") {
                     val groups = grouped.entries.filter { it.value != 0L }.sortedByDescending { abs(it.value) }.take(3)
                     if (groups.isNotEmpty()) InsightHeading("By current category")
                     groups.forEach {
@@ -248,12 +257,13 @@ private fun InsightPanel(data: Report, pkg: String?) {
                             InstalledIcon(it.key, 28.dp)
                         }
                     }
-                }
             }
-            val mostOpened = remember(data, pkg) {
-                data.apps.maxByOrNull { it.launchCount }?.takeIf { pkg == null && it.launchCount > 0 }
-            }
-            if (insights.peak != null || insights.weekdayMeans.size > 1 || mostOpened != null) InsightHeading("Usage patterns")
+        }
+        val mostOpened = remember(data, pkg) {
+            data.apps.maxByOrNull { it.launchCount }?.takeIf { pkg == null && it.launchCount > 0 }
+        }
+        if (insights.peak != null || insights.weekdayMeans.size > 1 || mostOpened != null) {
+            InsightSection("Usage patterns", "Peak hours and activity") {
             insights.peak?.let { hour ->
                 InsightRow("Peak hour", "%02d:00–%02d:00".format(hour, (hour + 1) % 24))
                 InsightRow("22:00–06:00", formatDuration(insights.nightMs))
@@ -265,14 +275,16 @@ private fun InsightPanel(data: Report, pkg: String?) {
                 val name = java.time.DayOfWeek.of(it.key).getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault())
                 InsightRow("Highest average · $name", formatDuration(it.value.toLong()))
             }
-            if (pkg == null) {
                 mostOpened?.let {
                     Text("Most opened", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                     InsightRow(it.appLabel, "${it.launchCount} opens", app = true) { InstalledIcon(it.packageName, 28.dp) }
                 }
+            }
+        }
+        if (pkg == null) {
+            InsightSection("Budget consistency", "Recorded limits over time") {
                 val scored = data.outcomes.values.filter { it.isNotEmpty() }
                 fun within(v: com.scaevo.blocking.BudgetOutcome) = v.consumedMs <= v.limitMinutes * 60_000L
-                InsightHeading("Budget consistency")
                 if (scored.isEmpty()) Text("No complete days with verified limits yet.",
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 else {
@@ -286,11 +298,11 @@ private fun InsightPanel(data: Report, pkg: String?) {
                         }
                     }
                 }
-                if (data.bank.isNotEmpty()) {
-                    InsightHeading("Focus and Relax")
+            }
+            if (data.bank.isNotEmpty()) {
+                InsightSection("Focus and Relax", "${data.bank.size} recorded days") {
                     InsightRow("Focused", formatDuration(data.bank.values.sumOf { it.focusMs }))
                     InsightRow("Relax spent", formatDuration(data.bank.values.sumOf { it.relaxMs }))
-                    Text("${data.bank.size} recorded days", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
         }
@@ -298,22 +310,46 @@ private fun InsightPanel(data: Report, pkg: String?) {
 }
 
 @Composable
+private fun InsightSection(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(if (expanded) "−" else "+", style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+            androidx.compose.animation.AnimatedVisibility(expanded) {
+                Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
 private fun InsightHeading(title: String) {
-    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
-    Text(title, style = MaterialTheme.typography.titleMedium)
+    Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
 private fun InsightRow(label: String, value: String, app: Boolean = false, icon: (@Composable () -> Unit)? = null) {
     val hidden = app && !LocalAppearance.current.showAppNames
-    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).semantics(mergeDescendants = true) {
         if (hidden) contentDescription = "$label, $value"
     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         icon?.invoke()
         if (hidden) Spacer(Modifier.weight(1f))
-        else Text(label, Modifier.weight(1.2f), style = MaterialTheme.typography.bodyMedium,
+        else Text(label, Modifier.weight(1.2f), style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, Modifier.weight(1f), textAlign = TextAlign.End,
-            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"))
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium))
     }
 }

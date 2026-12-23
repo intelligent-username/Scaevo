@@ -6,8 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
-import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -18,6 +20,8 @@ import com.scaevo.data.settings.Appearance
 import com.scaevo.ui.theme.oceanScheme
 import com.scaevo.ui.theme.seriesColors
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.drawable.toBitmap
 import com.scaevo.ui.utils.formatDuration
 import com.scaevo.worker.WidgetRefreshWorker
 import java.time.Instant
@@ -66,6 +70,45 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                 }
                 return if (index < 0) muted else series[index % series.size].toArgb()
             }
+            val iconColors = mutableMapOf<String, Int>()
+            fun iconColor(pkg: String): Int = iconColors.getOrPut(pkg) {
+                runCatching {
+                    val icon = context.packageManager.getApplicationIcon(pkg).toBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                    val pixels = IntArray(icon.width * icon.height)
+                    icon.getPixels(pixels, 0, icon.width, 0, 0, icon.width, icon.height)
+                    val hsv = FloatArray(3)
+                    val buckets = mutableMapOf<Int, Int>()
+                    for (pixel in pixels) {
+                        if (Color.alpha(pixel) < 192) continue
+                        Color.colorToHSV(pixel, hsv)
+                        if (hsv[1] < .2f || hsv[2] < .15f) continue
+                        val key = ((hsv[0] / 15).toInt() shl 8) or
+                            ((hsv[1] * 4).toInt().coerceAtMost(3) shl 4) or
+                            (hsv[2] * 4).toInt().coerceAtMost(3)
+                        buckets[key] = (buckets[key] ?: 0) + 1
+                    }
+                    val key = buckets.maxByOrNull { it.value }?.key ?: return@runCatching barColor(pkg)
+                    val color = Color.HSVToColor(floatArrayOf(
+                        ((key shr 8) + .5f) * 15f,
+                        (((key shr 4) and 15) + .5f) / 4f,
+                        ((key and 15) + .5f) / 4f
+                    ))
+                    if (ColorUtils.calculateContrast(color, track) >= 1.5) color else barColor(pkg)
+                }.getOrElse { barColor(pkg) }
+            }
+            fun meter(color: Int, fraction: Float): Bitmap {
+                val bitmap = Bitmap.createBitmap(256, 16, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bitmap)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                paint.color = track
+                canvas.drawRoundRect(0f, 0f, 256f, 16f, 8f, 8f, paint)
+                canvas.save()
+                canvas.clipRect(0f, 0f, 256f * fraction.coerceIn(0f, 1f), 16f)
+                paint.color = color
+                canvas.drawRoundRect(0f, 0f, 256f, 16f, 8f, 8f, paint)
+                canvas.restore()
+                return bitmap
+            }
             val scale = context.resources.configuration.fontScale.coerceIn(1f, 2f)
             val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             fun launch(code: Int, route: String) = PendingIntent.getActivity(context, code,
@@ -76,8 +119,7 @@ class UsageWidgetReceiver : AppWidgetProvider() {
             val apps = day?.apps.orEmpty().filter { it.totalForegroundMs > 0 }
             val total = day?.apps.orEmpty().sumOf { it.totalForegroundMs }
             val stamp = day?.let { Instant.ofEpochMilli(it.asOfMs).atZone(ZoneId.systemDefault()) }
-            val fullTime = stamp?.format(DateTimeFormatter.ofPattern("d MMM · HH:mm"))
-            val shortTime = stamp?.format(DateTimeFormatter.ofPattern("HH:mm"))
+            val date = stamp?.format(DateTimeFormatter.ofPattern("d MMM"))
             ids.forEach { id ->
                 val options = manager.getAppWidgetOptions(id)
                 val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 200)
@@ -92,8 +134,7 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                 val rowTop = ((8 + extra) * context.resources.displayMetrics.density).toInt()
                 val views = RemoteViews(context.packageName, R.layout.usage_widget).apply {
                     setInt(R.id.widget_root, "setBackgroundColor", background)
-                    setTextViewText(R.id.widget_time, (if (width < 210) shortTime else fullTime)
-                        ?: context.getString(R.string.app_name))
+                    setTextViewText(R.id.widget_time, date ?: context.getString(R.string.app_name))
                     setTextViewText(R.id.widget_total,
                         if (day == null) context.getString(R.string.widget_check_access) else formatDuration(total))
                     setTextColor(R.id.widget_total, ink)
@@ -122,12 +163,8 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                         } else {
                             item.setViewVisibility(R.id.widget_share_text, View.GONE)
                         }
-                        item.setProgressBar(R.id.widget_share, 1000, (app.totalForegroundMs * 1000 / total.coerceAtLeast(1)).toInt(), false)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            item.setColorStateList(R.id.widget_share, "setProgressTintList",
-                                ColorStateList.valueOf(barColor(app.packageName)))
-                            item.setColorStateList(R.id.widget_share, "setProgressBackgroundTintList", ColorStateList.valueOf(track))
-                        }
+                        item.setImageViewBitmap(R.id.widget_share, meter(iconColor(app.packageName),
+                            (app.totalForegroundMs.toDouble() / total.coerceAtLeast(1)).toFloat()))
                         addView(R.id.widget_apps, item)
                     }
                 }
