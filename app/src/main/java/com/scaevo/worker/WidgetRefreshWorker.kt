@@ -82,7 +82,7 @@ class WidgetRefreshWorker @AssistedInject constructor(
         if (daySource !is Source.Failed) ids.map.forEach { id -> safely { TimeMapWidgetReceiver.update(context, intArrayOf(id), day, dark, appearance) } }
         if (daySource !is Source.Failed && ruleSource is Source.Success) ids.opening.forEach { id -> safely { OpeningWidgetReceiver.update(context, intArrayOf(id),
             if (ruleState == null) null else day, dark,
-            appearance, config.get(WidgetTarget.Opening, id)?.let { mapOf(id to it) }.orEmpty(),
+            appearance, config.getSet(WidgetTarget.Opening, id).let { mapOf(id to it) },
             ruleState?.policy()?.excluded.orEmpty()) } }
         if (daySource !is Source.Failed && historySource is Source.Success) ids.weekly.forEach { id -> safely { WeeklyWidgetReceiver.update(context, intArrayOf(id), today,
             days, dark, appearance, now, zone) } }

@@ -9,12 +9,23 @@ import android.net.Uri
 
 enum class WidgetTarget { Budget, Opening }
 
+const val EXTRA_FROM_WIDGET = "widget_config_from_widget"
+
 class WidgetConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("widget_targets", Context.MODE_PRIVATE)
     private fun key(type: WidgetTarget, id: Int) = "${type.name}:$id"
     fun get(type: WidgetTarget, id: Int): String? = prefs.getString(key(type, id), null)
     fun put(type: WidgetTarget, id: Int, target: String) {
         check(prefs.edit().putString(key(type, id), target).commit())
+    }
+    fun getSet(type: WidgetTarget, id: Int): Set<String> =
+        when (val stored = prefs.all[key(type, id)]) {
+            is Set<*> -> stored.filterIsInstance<String>().toSet()
+            is String -> setOf(stored)
+            else -> emptySet()
+        }
+    fun putSet(type: WidgetTarget, id: Int, targets: Set<String>) {
+        check(prefs.edit().putStringSet(key(type, id), targets.toSet()).commit())
     }
     fun remove(type: WidgetTarget, ids: IntArray) {
         val edit = prefs.edit()
@@ -37,6 +48,7 @@ fun widgetConfigureIntent(context: Context, id: Int, type: WidgetTarget): Pendin
     val intent = Intent(context, WidgetConfigActivity::class.java)
         .setData(Uri.parse("scaevo://widget/${type.name.lowercase()}/$id"))
         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+        .putExtra(EXTRA_FROM_WIDGET, true)
     return PendingIntent.getActivity(context, id, intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 }

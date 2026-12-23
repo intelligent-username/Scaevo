@@ -205,8 +205,8 @@ async function checkPickerFixtures(page) {
   },pickerVariants);
   if(phase==='verify')assert.deepEqual(observations,[],'picker fixture geometry');
   for(const [type,width,height] of [
-    ['budget',220,200],['focus',250,250],['time_map',250,150],
-    ['opening',280,280],['weekly',320,300],['usual',320,320]
+    ['budget',220,140],['focus',220,150],['time_map',250,150],
+    ['opening',280,220],['weekly',320,220],['usual',300,180]
   ]){
     await page.evaluate(({type,width,height})=>{
       document.querySelectorAll('.picker-capture').forEach(el=>el.remove());

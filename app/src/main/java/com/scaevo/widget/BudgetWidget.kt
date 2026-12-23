@@ -7,10 +7,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
+import android.content.res.ColorStateList
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.view.View
@@ -53,12 +52,16 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                    settings: RuleSettings?, day: UsageDay?, dark: Boolean, appearance: Appearance) {
             val scheme = oceanScheme(appearance.palette, dark)
             val views = RemoteViews(context.packageName, R.layout.budget_widget)
-            views.setImageViewBitmap(R.id.budget_widget_shape, panel(scheme.background.toArgb()))
+            views.setInt(R.id.budget_widget_shape, "setColorFilter", scheme.background.toArgb())
             listOf(R.id.budget_widget_title, R.id.budget_widget_status).forEach {
                 views.setTextColor(it, scheme.onBackground.toArgb())
             }
-            listOf(R.id.budget_widget_detail, R.id.budget_widget_extra).forEach {
-                views.setTextColor(it, scheme.onSurfaceVariant.toArgb())
+            views.setTextColor(R.id.budget_widget_extra, scheme.onSurfaceVariant.toArgb())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                views.setColorStateList(R.id.budget_widget_progress, "setProgressTintList",
+                    ColorStateList.valueOf(scheme.primary.toArgb()))
+                views.setColorStateList(R.id.budget_widget_progress, "setProgressBackgroundTintList",
+                    ColorStateList.valueOf(scheme.surfaceVariant.toArgb()))
             }
             views.setTextColor(R.id.budget_widget_configure, scheme.primary.toArgb())
             views.setTextColor(R.id.budget_widget_refresh, scheme.primary.toArgb())
@@ -77,13 +80,6 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
             render(context, views, target, settings, day)
             val manager = AppWidgetManager.getInstance(context)
             manager.updateAppWidget(id, views)
-        }
-
-        private fun panel(color: Int): Bitmap {
-            val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
-            Canvas(bitmap).drawRoundRect(0f, 0f, 128f, 128f, 20f, 20f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
-            return bitmap
         }
 
         private fun label(context: Context, target: String, settings: RuleSettings): String? {
@@ -109,10 +105,11 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
             }
             if (error != null) {
                 views.setTextViewText(R.id.budget_widget_status, context.getString(error))
-                if (error == R.string.budget_widget_always && target != null && policy != null) {
-                    views.setTextViewText(R.id.budget_widget_extra,
-                        restriction(context, policy, target))
-                }
+                views.setViewVisibility(R.id.budget_widget_progress, View.GONE)
+                views.setTextViewText(R.id.budget_widget_extra,
+                    if (error == R.string.budget_widget_always && target != null && policy != null)
+                        restriction(context, policy, target).orEmpty()
+                    else "")
                 return
             }
             val validDay = checkNotNull(day)
@@ -135,8 +132,6 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                 else -> context.getString(R.string.budget_widget_reached)
             }
             views.setTextViewText(R.id.budget_widget_status, status)
-            views.setTextViewText(R.id.budget_widget_detail, context.getString(R.string.budget_widget_used,
-                formatDuration(value.usedMs), formatDuration(value.limitMs)))
             views.setViewVisibility(R.id.budget_widget_progress, View.VISIBLE)
             views.setProgressBar(R.id.budget_widget_progress, 1000, value.progress, false)
         }

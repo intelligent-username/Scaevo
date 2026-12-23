@@ -44,8 +44,8 @@ class FocusWidgetReceiver : AppWidgetProvider() {
             val scheme = oceanScheme(appearance.palette, dark)
             ids.forEach { id ->
                 val views = RemoteViews(context.packageName, R.layout.focus_widget)
-                views.setInt(R.id.focus_widget_root, "setBackgroundColor", scheme.background.toArgb())
-                views.setInt(R.id.focus_widget_strip, "setBackgroundColor", scheme.primary.toArgb())
+                views.setInt(R.id.focus_widget_shape, "setColorFilter", scheme.background.toArgb())
+                views.setInt(R.id.focus_widget_strip, "setColorFilter", scheme.primary.toArgb())
                 views.setTextColor(R.id.focus_widget_title, scheme.onBackground.toArgb())
                 views.setTextColor(R.id.focus_widget_value, scheme.onBackground.toArgb())
                 views.setTextColor(R.id.focus_widget_chronometer, scheme.onBackground.toArgb())

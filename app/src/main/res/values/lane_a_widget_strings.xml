@@ -9,10 +9,9 @@
     <string name="budget_widget_always">Always blocked</string>
     <string name="budget_widget_access">Usage data unavailable</string>
     <string name="budget_widget_as_of">Updated at %1$s</string>
-    <string name="budget_widget_remaining">%1$s remaining</string>
-    <string name="budget_widget_over">%1$s over budget</string>
-    <string name="budget_widget_reached">Budget reached</string>
-    <string name="budget_widget_used">%1$s used of %2$s</string>
+    <string name="budget_widget_remaining">%1$s left</string>
+    <string name="budget_widget_over">%1$s over</string>
+    <string name="budget_widget_reached">0m left</string>
     <string name="budget_widget_preset">Focus restriction active</string>
     <string name="budget_widget_schedule">Schedule restriction active</string>
     <string name="focus_widget_name">Focus</string>

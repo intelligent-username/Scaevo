@@ -13,9 +13,23 @@
     <string name="history_widget_today_marker">Today*</string>
     <string name="usual_widget_waiting">Waiting for the first completed hour</string>
     <string name="usual_widget_insufficient">Not enough hourly history</string>
-    <string name="usual_widget_more">%1$d min more</string>
-    <string name="usual_widget_less">%1$d min less</string>
-    <string name="usual_widget_same">About the same</string>
+    <plurals name="usual_widget_more">
+        <item quantity="one">%d minute more than normal</item>
+        <item quantity="other">%d minutes more than normal</item>
+    </plurals>
+    <plurals name="usual_widget_less">
+        <item quantity="one">%d minute less than normal</item>
+        <item quantity="other">%d minutes less than normal</item>
+    </plurals>
+    <plurals name="usual_widget_today">
+        <item quantity="one">%d minute today</item>
+        <item quantity="other">%d minutes today</item>
+    </plurals>
+    <plurals name="usual_widget_normally">
+        <item quantity="one">%d minute normally</item>
+        <item quantity="other">%d minutes normally</item>
+    </plurals>
+    <string name="usual_widget_same">Same as normal</string>
     <string name="usual_widget_details">Today %1$s · usual %2$s</string>
     <plurals name="usual_widget_sample">
         <item quantity="one">Through %1$s · %2$d day</item>

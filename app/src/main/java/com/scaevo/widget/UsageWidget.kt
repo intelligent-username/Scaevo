@@ -139,12 +139,12 @@ class UsageWidgetReceiver : AppWidgetProvider() {
                 val header = headerSize(context, stamp ?: context.getString(R.string.app_name),
                     width, height - actionBar)
                 val pitch = rowTextHeight(context) + 26
-                val available = height - header.second - actionBar
+                val available = height - header.second - actionBar - 20
                 val rows = (available / pitch).coerceIn(0, 6)
                 val extra = if (rows > 0) (available - rows * pitch).coerceAtLeast(0) / rows else 0
                 val rowTop = ((8 + extra) * context.resources.displayMetrics.density).toInt()
                 val views = RemoteViews(context.packageName, R.layout.usage_widget).apply {
-                    setInt(R.id.widget_root, "setBackgroundColor", background)
+                    setInt(R.id.usage_widget_shape, "setColorFilter", background)
                     setTextViewText(R.id.widget_time, stamp ?: context.getString(R.string.app_name))
                     setTextViewTextSize(R.id.widget_time, TypedValue.COMPLEX_UNIT_SP, header.first)
                     setTextViewText(R.id.widget_total,

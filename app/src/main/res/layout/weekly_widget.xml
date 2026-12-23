@@ -1,21 +1,33 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/weekly_widget_root" android:layout_width="match_parent"
-    android:layout_height="match_parent" android:orientation="vertical" android:padding="16dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:minHeight="48dp"
-        android:orientation="horizontal" android:gravity="center_vertical">
-        <TextView android:id="@+id/weekly_widget_title" android:layout_width="0dp"
-            android:layout_weight="1" android:layout_height="wrap_content"
-            android:text="@string/weekly_widget_name" android:textSize="14sp" />
-        <TextView android:id="@+id/weekly_widget_refresh" android:layout_width="48dp"
-            android:layout_height="48dp" android:gravity="center" android:text="↻"
-            android:textSize="24sp" android:contentDescription="@string/widget_c_refresh" />
+    android:layout_height="match_parent">
+    <ImageView android:id="@+id/weekly_widget_shape" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:src="@drawable/widget_bg"
+        android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:paddingStart="12dp" android:paddingEnd="12dp"
+        android:paddingTop="8dp" android:paddingBottom="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="36dp"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <TextView android:id="@+id/weekly_widget_title" android:layout_width="0dp"
+                android:layout_weight="1" android:layout_height="wrap_content"
+                android:includeFontPadding="false" android:maxLines="1" android:ellipsize="end"
+                android:text="@string/weekly_widget_name" android:textSize="14sp" />
+            <TextView android:id="@+id/weekly_widget_refresh" android:layout_width="36dp"
+                android:layout_height="36dp" android:gravity="center" android:text="↻"
+                android:textSize="20sp" android:contentDescription="@string/widget_c_refresh" />
+        </LinearLayout>
+        <TextView android:id="@+id/weekly_widget_total" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:includeFontPadding="false"
+            android:maxLines="1" android:ellipsize="end"
+            android:text="@string/history_widget_loading"
+            android:textStyle="bold" android:textSize="18sp" />
+        <ImageView android:id="@+id/weekly_widget_chart" android:layout_width="match_parent"
+            android:layout_height="0dp" android:layout_weight="1"
+            android:scaleType="fitCenter" android:importantForAccessibility="yes" />
+        <TextView android:id="@+id/weekly_widget_stamp" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:gravity="end"
+            android:maxLines="1" android:ellipsize="end" android:textSize="11sp" />
     </LinearLayout>
-    <TextView android:id="@+id/weekly_widget_total" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="@string/history_widget_loading"
-        android:textStyle="bold" android:textSize="18sp" />
-    <LinearLayout android:id="@+id/weekly_widget_days" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" />
-    <TextView android:id="@+id/weekly_widget_stamp" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:gravity="end" android:textSize="12sp" />
-</LinearLayout>
+</FrameLayout>

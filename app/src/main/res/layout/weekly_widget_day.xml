@@ -3,7 +3,7 @@
     android:layout_height="match_parent" android:orientation="vertical" android:gravity="bottom|center_horizontal"
     android:importantForAccessibility="yes">
     <ImageView android:id="@+id/weekly_day_bar" android:layout_width="match_parent"
-        android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitCenter"
+        android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitXY"
         android:importantForAccessibility="no" />
     <TextView android:id="@+id/weekly_day_label" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:gravity="center" android:textSize="10sp"
