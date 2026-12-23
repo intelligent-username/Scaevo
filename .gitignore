@@ -28,6 +28,7 @@ app/build/
 *.class
 bin/
 gen/
+.kotlin/*
 
 # Secrets & Local Config
 local.properties
