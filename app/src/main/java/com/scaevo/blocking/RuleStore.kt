@@ -19,7 +19,7 @@ import javax.inject.Singleton
 
 @Singleton
 class RuleStore @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
     private val legacy: BlocklistRepository,
     private val usage: UsageStatsHelper
 ) {
@@ -53,7 +53,7 @@ class RuleStore @Inject constructor(
         return state.copy(ledger = ledger.copy(active = ledger.active + names + (key to id)))
     }
 
-    suspend fun refresh() = change { state, _ -> state }
+    suspend fun refresh() = change(notifyWidgets = false) { state, _ -> state }
 
     suspend fun budgetHistory(from: LocalDate, through: LocalDate): Map<LocalDate, List<BudgetOutcome>> =
         evidence.history(from, through)
@@ -217,6 +217,7 @@ class RuleStore @Inject constructor(
     private suspend fun change(
         onCommitted: (RuleSettings) -> Unit = {},
         restoring: Boolean = false,
+        notifyWidgets: Boolean = true,
         transform: (RuleSettings, Long) -> RuleSettings
     ): RuleSettings =
         withContext(Dispatchers.IO) {
@@ -249,6 +250,7 @@ class RuleStore @Inject constructor(
                     clearUndo()
                     mutable.value = updated
                     onCommitted(updated)
+                    if (notifyWidgets) com.scaevo.worker.WidgetRefreshWorker.refresh(context)
                 }
                 evidence.submit(EvidenceObservation(updated, now, SystemClock.elapsedRealtime(), ZoneId.systemDefault()))
                 updated

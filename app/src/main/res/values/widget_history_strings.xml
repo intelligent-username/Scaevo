@@ -1,0 +1,25 @@
+<resources>
+    <string name="weekly_widget_name">Weekly rhythm</string>
+    <string name="weekly_widget_description">Seven days of screen time</string>
+    <string name="usual_widget_name">Today vs. usual</string>
+    <string name="usual_widget_description">Compare today with recent completed hours</string>
+    <string name="history_widget_loading">Loading…</string>
+    <string name="history_widget_unavailable">Usage unavailable</string>
+    <string name="history_widget_partial">Partial total: %1$s</string>
+    <string name="history_widget_total">Seven-day total: %1$s</string>
+    <string name="history_widget_day">%1$s: %2$s</string>
+    <string name="history_widget_day_today">%1$s: %2$s, today incomplete</string>
+    <string name="history_widget_missing">Missing</string>
+    <string name="history_widget_today_marker">Today*</string>
+    <string name="usual_widget_waiting">Waiting for the first completed hour</string>
+    <string name="usual_widget_insufficient">Not enough hourly history</string>
+    <string name="usual_widget_more">%1$d min more</string>
+    <string name="usual_widget_less">%1$d min less</string>
+    <string name="usual_widget_same">About the same</string>
+    <string name="usual_widget_details">Today %1$s · usual %2$s</string>
+    <plurals name="usual_widget_sample">
+        <item quantity="one">Through %1$s · %2$d day</item>
+        <item quantity="other">Through %1$s · %2$d days</item>
+    </plurals>
+    <string name="history_widget_as_of">As of %1$s</string>
+</resources>

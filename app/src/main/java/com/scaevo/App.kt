@@ -27,8 +27,6 @@ class App : Application(), Configuration.Provider {
         bankStore
         val workManager = WorkManager.getInstance(this)
         com.scaevo.worker.DailyAggregationWorker.schedule(workManager)
-        if (com.scaevo.widget.UsageWidgetReceiver.ids(this).isNotEmpty()) {
-            com.scaevo.worker.WidgetRefreshWorker.schedule(this)
-        } else com.scaevo.worker.WidgetRefreshWorker.cancel(this)
+        com.scaevo.worker.WidgetRefreshWorker.refresh(this)
     }
 }

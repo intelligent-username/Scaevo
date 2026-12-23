@@ -11,7 +11,7 @@ import javax.inject.Singleton
 
 @Singleton
 class UserSettingsRepository @Inject constructor(
-    @ApplicationContext context: Context
+    @ApplicationContext private val context: Context
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -27,6 +27,7 @@ class UserSettingsRepository @Inject constructor(
     fun setIncludeHomeScreen(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_INCLUDE_HOME, enabled).apply()
         _includeHomeScreen.value = enabled
+        com.scaevo.worker.WidgetRefreshWorker.refresh(context)
     }
 
     fun readIncludeHomeScreen(): Boolean = prefs.getBoolean(KEY_INCLUDE_HOME, false)
@@ -48,6 +49,7 @@ class UserSettingsRepository @Inject constructor(
             .putBoolean(KEY_SHOW_APP_NAMES, value.showAppNames)
             .apply()
         _appearance.value = value
+        com.scaevo.worker.WidgetRefreshWorker.refresh(context)
     }
 
     fun setWarningMinutes(value: List<Int>) {

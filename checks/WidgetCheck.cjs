@@ -107,6 +107,7 @@ async function check(browser) {
     assert.deepEqual(detail.reload,['4px','flex-start','flex-end',0,12]);
     assert.deepEqual(errors,[]);
   }
+  await checkPickerFixtures(page);
   await page.evaluate(()=>{
     palette=0;light=false;theme();
     const rows=[{name:'Messages',minutes:87,category:'Social'},{name:'Spotify',minutes:45,category:'Video'},
@@ -126,6 +127,49 @@ async function check(browser) {
   console.log('picker preview [width,height,bar,footer offset,color]',geometry);
   if(phase==='verify')assert.deepEqual(geometry,[250,200,16,0,'rgb(12, 27, 37)']);
   await shot('preview');
+}
+
+async function checkPickerFixtures(page) {
+  const observations=await page.evaluate(()=>{
+    const sizes={budget:[[250,100],[180,100],[320,150]],focus:[[250,100],[180,80],[320,150]],
+      time_map:[[250,100],[150,100],[320,150]],opening:[[180,100],[150,100],[250,150]],
+      weekly:[[250,150],[180,100],[320,200]],usual:[[250,100],[180,80],[320,150]]};
+    const stage=document.createElement('div');
+    document.body.append(stage);
+    const issues=[];
+    for(let p=0;p<palettes.length;p++)for(const bright of [false,true]){
+      palette=p;light=bright;theme();
+      for(const [type,variants] of Object.entries(sizes))for(const [width,height] of variants){
+        stage.innerHTML=pickerFixture(type,width,height);
+        const fixture=stage.firstElementChild;
+        if(fixture.offsetWidth!==width||fixture.offsetHeight!==height||
+          fixture.scrollWidth>width+1||fixture.scrollHeight>height+1)issues.push([type,width,height,p,bright]);
+        if(type==='time_map'&&fixture.querySelectorAll('.picker-hours i').length!==24)issues.push(['hours']);
+        if(type==='weekly'&&fixture.querySelectorAll('.picker-day').length!==7)issues.push(['days']);
+      }
+    }
+    stage.remove();
+    palette=0;light=false;theme();
+    return issues;
+  });
+  if(phase==='verify')assert.deepEqual(observations,[],'picker fixture geometry');
+  for(const [type,width,height] of [
+    ['budget',250,100],['focus',250,100],['time_map',250,100],
+    ['opening',180,100],['weekly',250,150],['usual',250,100]
+  ]){
+    await page.evaluate(({type,width,height})=>{
+      document.querySelectorAll('.picker-capture').forEach(el=>el.remove());
+      document.body.insertAdjacentHTML('beforeend',pickerFixture(type,width,height).replace('picker-fixture','picker-fixture picker-capture'));
+    },{type,width,height});
+    const fixture=page.locator('body > .picker-capture');
+    const filename=type+'_widget_preview.png';
+    await fixture.screenshot({path:path.join(dir,filename),animations:'disabled',omitBackground:true});
+    if(phase==='generate')await fixture.screenshot({
+      path:path.resolve(__dirname,'../app/src/main/res/drawable-nodpi',filename),
+      animations:'disabled',omitBackground:true
+    });
+  }
+  await page.locator('body > .picker-capture').evaluate(el=>el.remove());
 }
 
 (async()=>{

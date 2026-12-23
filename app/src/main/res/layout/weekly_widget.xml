@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/weekly_widget_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical" android:padding="12dp">
+    <TextView android:id="@+id/weekly_widget_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/weekly_widget_name" android:textSize="13sp" />
+    <TextView android:id="@+id/weekly_widget_total" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/history_widget_loading"
+        android:textStyle="bold" android:textSize="18sp" />
+    <LinearLayout android:id="@+id/weekly_widget_days" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" />
+    <TextView android:id="@+id/weekly_widget_stamp" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="11sp" />
+</LinearLayout>

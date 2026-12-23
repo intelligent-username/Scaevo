@@ -55,6 +55,13 @@
             android:excludeFromRecents="true"
             android:taskAffinity="com.scaevo.interruption" />
 
+        <activity android:name=".widget.WidgetConfigActivity" android:exported="true"
+            android:theme="@style/Theme.Scaevo">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <!-- Accessibility Service for app blocking -->
         <service
             android:name=".blocking.AppBlockingAccessibilityService"
@@ -99,6 +106,31 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/usage_widget_info" />
+        </receiver>
+
+        <receiver android:name=".widget.BudgetWidgetReceiver" android:exported="true" android:label="@string/budget_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/budget_widget_info" />
+        </receiver>
+        <receiver android:name=".widget.FocusWidgetReceiver" android:exported="true" android:label="@string/focus_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/focus_widget_info" />
+        </receiver>
+        <receiver android:name=".widget.TimeMapWidgetReceiver" android:exported="true" android:label="@string/time_map_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/time_map_widget_info" />
+        </receiver>
+        <receiver android:name=".widget.OpeningWidgetReceiver" android:exported="true" android:label="@string/opening_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/opening_widget_info" />
+        </receiver>
+        <receiver android:name=".widget.WeeklyWidgetReceiver" android:exported="true" android:label="@string/weekly_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/weekly_widget_info" />
+        </receiver>
+        <receiver android:name=".widget.UsualWidgetReceiver" android:exported="true" android:label="@string/usual_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/usual_widget_info" />
         </receiver>
 
     </application>

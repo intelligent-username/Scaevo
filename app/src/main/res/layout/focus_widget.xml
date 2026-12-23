@@ -1,0 +1,15 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/focus_widget_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical"
+    android:padding="12dp" android:gravity="center_vertical" android:background="#0C1B25">
+    <TextView android:id="@+id/focus_widget_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/focus_widget_name" android:textSize="16sp" />
+    <TextView android:id="@+id/focus_widget_value" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/widget_loading"
+        android:textSize="24sp" android:textStyle="bold" />
+    <Chronometer android:id="@+id/focus_widget_chronometer" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="24sp" android:textStyle="bold"
+        android:visibility="gone" />
+    <TextView android:id="@+id/focus_widget_detail" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="12sp" />
+</LinearLayout>

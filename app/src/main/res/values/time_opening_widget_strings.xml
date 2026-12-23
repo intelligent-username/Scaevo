@@ -1,0 +1,21 @@
+<resources>
+    <string name="time_map_widget_name">Time map</string>
+    <string name="time_map_widget_description">Today’s usage by hour</string>
+    <string name="time_map_widget_access">Usage access unavailable</string>
+    <string name="time_map_widget_future">%1$02d:00, future</string>
+    <string name="time_map_widget_hour">%1$02d:00, %2$s</string>
+    <string name="time_map_widget_current">%1$02d:00, %2$s, current hour</string>
+    <string name="time_map_widget_markers">00:00                          12:00</string>
+    <string name="time_opening_widget_as_of">As of %1$s</string>
+    <string name="opening_widget_name">Openings</string>
+    <string name="opening_widget_description">Today’s openings and usage for one app</string>
+    <string name="opening_widget_select">Choose an app</string>
+    <string name="opening_widget_reselect">App unavailable. Choose another app.</string>
+    <string name="opening_widget_excluded">App excluded. Choose another app.</string>
+    <string name="opening_widget_access">Usage access unavailable</string>
+    <string name="opening_widget_configure">Choose app</string>
+    <plurals name="opening_widget_count">
+        <item quantity="one">%d opening</item>
+        <item quantity="other">%d openings</item>
+    </plurals>
+</resources>

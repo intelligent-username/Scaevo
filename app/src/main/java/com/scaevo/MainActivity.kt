@@ -19,6 +19,10 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var userSettingsRepository: UserSettingsRepository
+    override fun onResume() {
+        super.onResume()
+        com.scaevo.worker.WidgetRefreshWorker.refresh(this)
+    }
     override fun onStop() {
         super.onStop()
         com.scaevo.worker.WidgetRefreshWorker.refresh(this)

@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/time_map_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical"
+    android:padding="12dp" android:background="#0C1B25">
+    <TextView android:id="@+id/time_map_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/time_map_widget_name"
+        android:textSize="16sp" android:textColor="#F4FCFF" />
+    <TextView android:id="@+id/time_map_status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/widget_loading"
+        android:textColor="#C4DBE0" android:textSize="12sp" />
+    <ImageView android:id="@+id/time_map_image" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:scaleType="fitXY" />
+    <TextView android:id="@+id/time_map_markers" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/time_map_widget_markers"
+        android:textColor="#C4DBE0" android:textSize="10sp" />
+</LinearLayout>

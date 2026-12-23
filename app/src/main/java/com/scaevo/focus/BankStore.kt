@@ -68,6 +68,11 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
         return current.state.project(clock())
     }
 
+    suspend fun projectedWhenReady(): BankState {
+        ready.await()
+        return mutex.withLock { checkNotNull(ledger).state.project(clock()) }
+    }
+
     suspend fun dispatch(action: BankAction, expectedRun: Long? = null): BankState =
         withContext(Dispatchers.IO) {
             ready.await()
@@ -131,6 +136,7 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
         if (changed || updated.state.running && now.elapsedMs - checkpointElapsed >= 30_000L) {
             save(updated)
             publish(updated)
+            if (changed) com.scaevo.worker.WidgetRefreshWorker.refresh(context)
         }
     }
 
