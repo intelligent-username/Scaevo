@@ -2,6 +2,16 @@ package com.scaevo.blocking
 
 import java.time.ZonedDateTime
 
+fun WindowRule.encode(): String =
+    listOf(target, weekdays.sorted().joinToString(","), startMinute, endMinute).joinToString("|")
+
+fun decodeWindow(value: String): WindowRule {
+    val parts = value.split('|')
+    require(parts.size == 4 && parts[0].isNotBlank())
+    return WindowRule(parts[0], parts[1].split(',').map(String::toInt).toSet(),
+        parts[2].toInt(), parts[3].toInt())
+}
+
 /** Targets are Android package names or category IDs prefixed with @. */
 data class WindowRule(
     val target: String,
@@ -43,6 +53,68 @@ data class WindowRule(
 }
 
 data class FocusSession(val name: String, val targets: Set<String>, val untilMs: Long)
+
+enum class ExplanationState { ACTIVE, UPCOMING, INACTIVE, UNKNOWN }
+
+data class BlockReason(
+    val kind: String,
+    val target: String?,
+    val state: ExplanationState,
+    val untilMs: Long? = null,
+    val detail: String = "",
+    val priority: Int = 0
+)
+
+data class BlockExplanation(val decision: BudgetPolicy.Decision, val primary: BlockReason?, val secondary: List<BlockReason>)
+
+fun BudgetPolicy.explain(pkg: String, now: ZonedDateTime, usage: Map<String, Long>?, relaxAvailable: Boolean): BlockExplanation {
+    val decision = gateRelax(pkg, evaluate(pkg, now, usage), relaxAvailable)
+    val targets = listOfNotNull(pkg, categories[pkg]).distinct()
+    val reasons = mutableListOf<BlockReason>()
+    val reset = now.toLocalDate().plusDays(1).atStartOfDay(now.zone).toInstant().toEpochMilli()
+    targets.forEachIndexed { index, target ->
+        limits[target]?.let { limit ->
+            val active = limit == 0 || pkg !in excluded && usage != null && consumed(target, usage) >= limit * 60_000L
+            val state = when {
+                active -> ExplanationState.ACTIVE
+                limit > 0 && pkg !in excluded && usage == null -> ExplanationState.UNKNOWN
+                else -> ExplanationState.INACTIVE
+            }
+            reasons += BlockReason(if (limit == 0) "Always blocked" else "Daily limit reached", target,
+                state, if (active && limit > 0) reset else null, priority = if (limit == 0) index else 30 + index)
+        }
+    }
+    focus?.takeIf { it.targets.any(targets::contains) }?.let {
+        val active = it.untilMs > now.toInstant().toEpochMilli()
+        reasons += BlockReason("Focus", targets.firstOrNull(it.targets::contains),
+            if (active) ExplanationState.ACTIVE else ExplanationState.INACTIVE,
+            if (active) it.untilMs else null, it.name, 10)
+    }
+    schedules.filter { it.target in targets }.forEach { rule ->
+        val end = rule.activeUntil(now)
+        reasons += BlockReason("Scheduled block", rule.target,
+            if (end != null) ExplanationState.ACTIVE else ExplanationState.UPCOMING,
+            end, "${rule.weekdays.sorted().joinToString(",")} · " +
+                "%02d:%02d–%02d:%02d".format(rule.startMinute / 60, rule.startMinute % 60,
+                    rule.endMinute / 60, rule.endMinute % 60), 20)
+    }
+    targets.filter { it in relaxTargets }.forEachIndexed { index, target ->
+        reasons += BlockReason("Relax required", target,
+            if (relaxAvailable) ExplanationState.INACTIVE else ExplanationState.ACTIVE, priority = 40 + index)
+    }
+    if (decision.reason == "Usage access unavailable") {
+        reasons += BlockReason("Usage access unavailable", null, ExplanationState.ACTIVE, priority = 30)
+    }
+    val active = reasons.filter { it.state == ExplanationState.ACTIVE }
+    val candidates = if (decision.reason == "Always blocked") active.filter { it.kind == "Always blocked" }
+        else active
+    val primary = if (!decision.blocked) null else candidates.sortedWith(
+        compareByDescending<BlockReason> { it.untilMs != null }
+            .thenByDescending { it.untilMs ?: Long.MIN_VALUE }
+            .thenBy { it.priority }.thenBy { it.target.orEmpty() }.thenBy { it.detail }
+    ).firstOrNull()
+    return BlockExplanation(decision, primary, reasons.toMutableList().apply { remove(primary) })
+}
 
 data class BudgetPolicy(
     val categories: Map<String, String> = emptyMap(),

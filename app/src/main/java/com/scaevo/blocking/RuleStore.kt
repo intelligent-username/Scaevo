@@ -153,6 +153,8 @@ class RuleStore @Inject constructor(
         (ledger.active.isEmpty() || revision <= 1L && ledger.active == starters) &&
             ledger.pending.isEmpty() && focus == null && policy().spentFloors.isEmpty()
 
+    fun freshForRestore(): Boolean = state.value.canRestoreRules()
+
     suspend fun restoreIfEmpty(values: Map<String, String>): Boolean {
         var restored = false
         change(restoring = true) { current, now ->

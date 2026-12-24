@@ -143,7 +143,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                 }
             }
             if (matches.isEmpty()) item { Text(if (query.isBlank()) "No apps recorded" else "No matching apps") }
-            if (report.groups.isEmpty()) items(matches, key = { it.packageName }) { app ->
+            if (report.groups.isEmpty() || !appearance.listCategories) items(matches, key = { it.packageName }) { app ->
                 RankedApp(app, report.total, limit = report.policy.limits[app.packageName]?.takeIf { live },
                     color = chartColors[app.packageName] ?: seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
             } else items(report.groups.keys.filter { it in groups }, key = { "group:$it" }) { id ->

@@ -41,6 +41,7 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
     private val mutableError = MutableStateFlow<Throwable?>(null)
     val error: StateFlow<Throwable?> = mutableError.asStateFlow()
     @Volatile private var ledger: BankLedger? = null
+    private var used = false
     private var checkpointElapsed = 0L
     private val ready = scope.async { initialize() }
 
@@ -52,7 +53,11 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
     private suspend fun initialize() = mutex.withLock {
         try {
             val now = clock()
-            val loaded = if (file.baseFile.exists()) decode(file.openRead().bufferedReader().use { it.readText() })
+            val loaded = if (file.baseFile.exists()) {
+                val raw = file.openRead().bufferedReader().use { it.readText() }
+                used = JSONObject(raw).optBoolean("used", false)
+                decode(raw)
+            }
                 else BankLedger(initialState.copy(anchor = now), date(now), emptyMap(), null)
             val settled = reduce(loaded, now, BankAction.Sync)
             save(settled)
@@ -71,6 +76,31 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
     suspend fun projectedWhenReady(): BankState {
         ready.await()
         return mutex.withLock { checkNotNull(ledger).state.project(clock()) }
+    }
+
+    suspend fun creditSnapshot(): BankCreditSnapshot = withContext(Dispatchers.IO) {
+        ready.await()
+        mutex.withLock {
+            val settled = reduce(checkNotNull(ledger), clock(), BankAction.Sync)
+            BankCreditSnapshot(settled.state, !bankWasUsed(settled, used))
+        }
+    }
+
+    suspend fun mergeCreditIfUnchanged(
+        importedMs: Long, rulesFresh: Boolean, expectedBalanceMs: Long
+    ): CreditMergeResult = withContext(Dispatchers.IO) {
+        ready.await()
+        mutex.withLock {
+            val settled = reduce(checkNotNull(ledger), clock(), BankAction.Sync)
+            commitCreditMerge(settled, importedMs, rulesFresh, used, expectedBalanceMs,
+                save = { save(it, markUsed = true) },
+                publish = { used = true; publish(it) },
+                reschedule = { BankAlerts.schedule(context, it) },
+                refreshWidgets = { com.scaevo.worker.WidgetRefreshWorker.refresh(context) },
+                onConsumerFailure = { failure ->
+                    android.util.Log.w("FocusTimer", "Could not refresh credit consumers", failure)
+                })
+        }
     }
 
     suspend fun dispatch(action: BankAction, expectedRun: Long? = null): BankState =
@@ -149,17 +179,18 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
 
     private fun publish(value: BankLedger) {
         ledger = value
+        used = bankWasUsed(value, used)
         checkpointElapsed = value.state.anchor.elapsedMs
         mutable.value = value.state
     }
 
-    private fun save(value: BankLedger) {
+    private fun save(value: BankLedger, markUsed: Boolean = false) {
         val stream = try { file.startWrite() } catch (failure: Exception) {
             mutableError.value = failure
             throw failure
         }
         try {
-            stream.write(encode(value).toByteArray(Charsets.UTF_8))
+            stream.write(encode(value, markUsed).toByteArray(Charsets.UTF_8))
             file.finishWrite(stream)
             mutableError.value = null
         } catch (failure: Exception) {
@@ -172,14 +203,15 @@ class BankStore @Inject constructor(@ApplicationContext private val context: Con
     private fun date(clock: BankClock): LocalDate =
         Instant.ofEpochMilli(clock.wallMs).atZone(clock.zone).toLocalDate()
 
-    private fun encode(value: BankLedger): String {
+    private fun encode(value: BankLedger, markUsed: Boolean): String {
         val state = value.state
         val anchor = state.anchor
         val days = JSONArray()
         value.days.forEach { (date, day) ->
             days.put(JSONObject().put("date", date.toString()).put("focus", day.focusMs).put("relax", day.relaxMs))
         }
-        return JSONObject().put("version", 1).put("since", value.since.toString())
+        return JSONObject().put("version", 1).put("used", bankWasUsed(value, used || markUsed))
+            .put("since", value.since.toString())
             .put("mode", state.mode.name).put("running", state.running).put("balance", state.balanceMs)
             .put("session", state.sessionMs).put("elapsed", anchor.elapsedMs).put("wall", anchor.wallMs)
             .put("boot", if (anchor.boot == processBoot) JSONObject.NULL else anchor.boot)

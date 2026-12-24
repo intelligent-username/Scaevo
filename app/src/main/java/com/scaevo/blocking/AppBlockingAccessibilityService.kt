@@ -146,15 +146,14 @@ class AppBlockingAccessibilityService : AccessibilityService() {
                 }
                 val now = ZonedDateTime.now()
                 val current = settings.policy(now.toLocalDate())
-                val preliminary = current.evaluate(target, now, emptyMap())
-                val base = if (!preliminary.blocked && preliminary.remainingMs != null) {
-                    current.evaluate(target, now, usageToday(now))
-                } else preliminary
+                val preliminary = current.evaluate(target, now, null)
+                val usage = if (preliminary.reason == "Usage access unavailable") usageToday(now) else null
+                val base = if (usage != null) current.evaluate(target, now, usage) else preliminary
                 val live = bank.projected()
                 val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
                 val result = current.gateRelax(target, base, available)
                 if (result.blocked) {
-                    redirect(target, settings, base)
+                    redirect(target, settings, usage, now.toLocalDate())
                     return@launch
                 }
                 val remaining = result.remainingMs
@@ -200,28 +199,56 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             }
         }
 
-    private suspend fun redirect(target: String, settings: RuleSettings, base: BudgetPolicy.Decision) {
+    private suspend fun redirect(target: String, settings: RuleSettings, usage: Map<String, Long>?, usageDate: LocalDate) {
         repeat(3) { attempt ->
             if (attempt > 0) delay(200)
             if (!awake() || target != observedPackage || settings != rules.state.value || essential(target)) return
             val live = bank.projected()
             val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
-            val result = settings.policy().gateRelax(target, base, available)
+            val now = ZonedDateTime.now()
+            val policy = settings.policy(now.toLocalDate())
+            val currentUsage = usage.takeIf { usageDate == now.toLocalDate() }
+            val result = policy.gateRelax(target, policy.evaluate(target, now, currentUsage), available)
             if (!result.blocked) return
             if (performGlobalAction(GLOBAL_ACTION_HOME)) {
                 observedPackage = null
                 val key = LocalDate.now().toString()
                 history.edit().putInt(key, history.getInt(key, 0) + 1).apply()
-                val group = result.target?.let { settings.names[it] }
+                val label = try {
+                    usageStatsHelper.getAppLabel(target).takeIf { it.isNotBlank() } ?: target
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w(TAG, "App label unavailable", error)
+                    target
+                }.take(200)
+                val explanation = policy.explain(target, now, currentUsage, available)
+                val reasons = listOfNotNull(explanation.primary) + explanation.secondary.take(12)
+                fun name(reason: BlockReason): String {
+                    val targetName = reason.target?.let {
+                        settings.names[it] ?: if (it == target) label else it
+                    }.orEmpty()
+                    return listOf(reason.kind, reason.detail,
+                        targetName).filter { it.isNotBlank() }.joinToString(" · ").take(200)
+                }
                 val notice = Intent(this, BlockedActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    .putExtra("label", usageStatsHelper.getAppLabel(target))
-                    .putExtra("categoryIcon", result.target?.let { settings.icons[it] })
-                    .putExtra("reason", listOfNotNull(group, result.reason).joinToString(" · "))
-                    .putExtra("until", result.untilMs ?: 0L)
+                    .putExtra("label", label)
+                    .putExtra("target", target)
+                    .putExtra("reason", explanation.primary?.kind ?: result.reason)
+                    .putExtra("rule", explanation.primary?.let(::name) ?: result.reason)
+                    .putExtra("until", explanation.primary?.untilMs ?: 0L)
+                    .putStringArrayListExtra("secondary", ArrayList(reasons.drop(1).map {
+                        ("${name(it)} · ${it.state.name.lowercase()}" +
+                            (it.untilMs?.let { end ->
+                                " · ends " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(end))
+                            } ?: "")).take(200)
+                    }))
                 try {
                     startActivity(notice)
-                } catch (error: SecurityException) {
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
                     Log.w(TAG, "Block notice unavailable", error)
                 }
                 return

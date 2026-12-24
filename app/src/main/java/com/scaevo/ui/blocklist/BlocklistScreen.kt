@@ -23,7 +23,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -37,6 +39,7 @@ import com.scaevo.ui.components.MorphingTitle
 import com.scaevo.ui.components.SelectionMotionMillis
 import java.text.DateFormat
 import java.time.ZonedDateTime
+import java.time.Instant
 import java.util.Date
 import kotlinx.coroutines.delay
 
@@ -56,6 +59,9 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
     var search by rememberSaveable { mutableStateOf("") }
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
+    var timelineNow by remember { mutableStateOf(ZonedDateTime.now()) }
+    var timelineExpanded by rememberSaveable { mutableStateOf(false) }
+    val timeline = remember(settings.ledger, timelineNow) { upcomingChanges(settings.ledger, timelineNow) }
     val policy = remember(settings) { settings.policy() }
     val counts = remember(policy) { policy.categories.values.groupingBy { it }.eachCount() }
     val duration = if (LocalAppearance.current.reducedMotion) 0 else SelectionMotionMillis
@@ -69,10 +75,20 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
             .sortedByDescending { it in policy.limits }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        timelineNow = ZonedDateTime.now()
         viewModel.refresh()
         if (installed != null) viewModel.loadInventory(force = true)
     }
-    LaunchedEffect(tab) { if (tab != 0) viewModel.loadInventory() }
+    LaunchedEffect(settings.ledger, timelineNow) {
+        val nowMs = timelineNow.toInstant().toEpochMilli()
+        val boundaries = timeline.map { it.eventMs + 1 } + settings.ledger.pending.values.map {
+            Instant.ofEpochMilli(it.dueMs).atZone(timelineNow.zone).minusDays(7).toInstant().toEpochMilli() + 1
+        }
+        val next = boundaries.filter { it > nowMs }.minOrNull() ?: nowMs + 60_000L
+        delay((next - System.currentTimeMillis()).coerceAtLeast(1L).coerceAtMost(60_000L))
+        timelineNow = ZonedDateTime.now()
+    }
+    LaunchedEffect(tab, timeline) { if (tab != 0 || timeline.isNotEmpty()) viewModel.loadInventory() }
     LaunchedEffect(feedback) {
         feedback?.let { host.showSnackbar(it); viewModel.feedback.value = null }
     }
@@ -224,6 +240,21 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                             }
                             if (page == 2) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
+                        if (page == 0 && timeline.isNotEmpty()) {
+                            item(key = "upcoming-heading") {
+                                Text("Upcoming Changes", Modifier.padding(top = 20.dp),
+                                    style = MaterialTheme.typography.titleLarge)
+                            }
+                            val count = if (timelineExpanded) timeline.size else visibleUpcomingCount(timeline, timelineNow)
+                            items(timeline.take(count), key = { "upcoming:${it.id}" }) { change ->
+                                UpcomingRow(change, labels, presets.mapValues { it.value.name }) { viewModel.cancel(it) }
+                            }
+                            if (count < timeline.size) item(key = "upcoming-more") {
+                                TextButton(onClick = { timelineExpanded = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Show more")
+                                }
+                            }
+                        }
                     } else {
                         val focus = page == 3
                         if (installed == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -329,5 +360,73 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, initialTab: Int = 0, nested: 
                 confirm = null
             }) { Text(if (window != null) "Remove" else "Confirm") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun upcomingValue(key: String, value: String?, labels: Map<String, String>): String {
+    if (value == null) return "None"
+    return when (key.substringBefore(':')) {
+        "limit" -> value.toIntOrNull()?.takeIf { it in 0..1440 }
+            ?.let { if (it == 0) "Always blocked" else "$it min/day" } ?: "Unknown"
+        "window" -> {
+            val rule = remember(value) { runCatching { decodeWindow(value) }.getOrNull() }
+            if (rule == null) "Unknown schedule" else
+                "${labels[rule.target] ?: rule.target}, ${scheduleDays(rule.weekdays)}, ${scheduleTime(rule.startMinute)} to ${scheduleTime(rule.endMinute)}"
+        }
+        "protect", "exclude", "relax" -> when (value) {
+            "1" -> "On"
+            "0" -> "Off"
+            else -> "Unknown"
+        }
+        "delay" -> value.toIntOrNull()?.takeIf { it in 0..7 }?.let {
+            "$it ${if (it == 1) "day" else "days"}"
+        } ?: "Unknown"
+        "category" -> (labels[value] ?: value).take(80).ifBlank { "Unknown" }
+        else -> "Changed"
+    }
+}
+
+@Composable
+private fun upcomingDetail(key: String, before: String?, after: String?, labels: Map<String, String>): String {
+    val kind = key.substringBefore(':')
+    if (kind !in setOf("limit", "window", "protect", "exclude", "relax", "delay", "category")) {
+        return when {
+            after == null -> "Removed"
+            before == null -> "Added"
+            else -> "Updated"
+        }
+    }
+    val old = if (before == null && kind in setOf("protect", "exclude", "relax")) "Off"
+        else upcomingValue(key, before, labels)
+    val new = if (after == null && kind in setOf("protect", "exclude", "relax")) "Off"
+        else upcomingValue(key, after, labels)
+    return "$old → $new"
+}
+
+@Composable
+private fun UpcomingRow(change: UpcomingChange, labels: Map<String, String>, presets: Map<String, String>,
+                        cancel: (String) -> Unit) {
+    val key = change.pendingKey
+    val title = labels[change.target] ?: presets[change.target] ?: change.target
+    val formatter = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    val whenText = formatter.format(Date(change.eventMs))
+    val detail = change.interval?.let {
+        if (it.active) "Active until ${formatter.format(Date(it.endMs))}"
+        else "${formatter.format(Date(it.startMs))} to ${formatter.format(Date(it.endMs))}"
+    } ?: if (key != null) upcomingDetail(key, change.before, change.after, labels) else "Rule change"
+    val description = "$whenText. $title. $detail"
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clearAndSetSemantics {
+        contentDescription = description
+        if (key != null) onClick(label = "Cancel change") { cancel(key); true }
+    }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(whenText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        }
+        if (key != null) TextButton(onClick = { cancel(key) }, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("Cancel")
+        }
     }
 }

@@ -27,6 +27,59 @@ fun main() {
         limits = mapOf("video" to 20, "@social" to 30)
     )
     val used = mapOf("video" to 600_000L, "chat" to 1_200_000L)
+    val beforeExplanation = policy.gateRelax("video", policy.evaluate("video", now, used), false)
+    val explanation = policy.explain("video", now, used, false)
+    check(explanation.decision == beforeExplanation)
+    check(explanation.primary?.target == "@social")
+    check(explanation.secondary.any { it.target == "video" && it.state == ExplanationState.INACTIVE })
+    val unavailable = policy.explain("video", now, null, false)
+    check(unavailable.primary?.kind == "Usage access unavailable")
+    check(unavailable.secondary.none { it.state == ExplanationState.ACTIVE })
+    check(unavailable.secondary.all { it.state == ExplanationState.UNKNOWN })
+    val excludedExplanation = policy.copy(excluded = setOf("video")).explain("video", now, used, false)
+    check(!excludedExplanation.decision.blocked && excludedExplanation.primary == null)
+    val overlapExplanation = policy.copy(
+        limits = mapOf("video" to 10, "@social" to 30),
+        schedules = listOf(WindowRule("video", setOf(1), 1200, 60),
+            WindowRule("@social", setOf(1), 1200, 120),
+            WindowRule("video", setOf(2), 1200, 1300)),
+        focus = FocusSession("Study", setOf("video"), time + 1_000),
+        relaxTargets = setOf("@social")
+    ).explain("video", now, used, false)
+    check(overlapExplanation.primary?.kind == "Scheduled block")
+    check(overlapExplanation.secondary.count { it.kind == "Scheduled block" } == 2)
+    check(overlapExplanation.secondary.any { it.state == ExplanationState.UPCOMING })
+    check(overlapExplanation.secondary.any { it.kind == "Focus" && it.state == ExplanationState.ACTIVE })
+    check(overlapExplanation.secondary.any { it.kind == "Relax required" && it.state == ExplanationState.ACTIVE })
+    val tied = BudgetPolicy(limits = mapOf("video" to 1, "@social" to 1),
+        categories = mapOf("video" to "@social")).explain("video", now, used, true)
+    check(tied.primary?.target == "video")
+    val permanent = policy.copy(limits = mapOf("video" to 0, "@social" to 1),
+        focus = FocusSession("Study", setOf("video"), time + day))
+    check(permanent.explain("video", now, used, false).primary?.kind == "Always blocked")
+    val unknownEnds = BudgetPolicy(relaxTargets = setOf("video"))
+        .explain("video", now, null, false)
+    check(unknownEnds.primary?.kind == "Relax required" && unknownEnds.primary.untilMs == null)
+    val late = overnightExplanation(now, used)
+    check(late.primary?.untilMs == now.plusHours(6).toInstant().toEpochMilli())
+    val equalWindows = BudgetPolicy(schedules = listOf(
+        WindowRule("@social", setOf(1), 1100, 1260),
+        WindowRule("video", setOf(1), 1150, 1260)),
+        categories = mapOf("video" to "@social"))
+    val first = equalWindows.explain("video", now, used, true)
+    val reversed = equalWindows.copy(schedules = equalWindows.schedules.reversed())
+        .explain("video", now, used, true)
+    check(first.primary == reversed.primary)
+    check(first.secondary.size == 1 && first.primary?.untilMs == first.secondary.single().untilMs)
+    for (sample in listOf(policy, permanent, equalWindows, gatedPolicy(), BudgetPolicy())) {
+        for (snapshot in listOf(null, emptyMap(), used)) {
+            for (available in listOf(false, true)) {
+                val decision = sample.gateRelax("video", sample.evaluate("video", now, snapshot), available)
+                check(sample.explain("video", now, snapshot, available).decision == decision)
+                check(sample.gateRelax("video", sample.evaluate("video", now, snapshot), available) == decision)
+            }
+        }
+    }
     check(policy.evaluate("video", now, used).blocked)
     check(policy.evaluate("video", now, null).blocked)
     check(policy.evaluate("other", now, null).blocked.not())
@@ -37,6 +90,13 @@ fun main() {
     val focus = excluded.copy(focus = FocusSession("Study", setOf("@social"), time + 1_000))
     check(focus.evaluate("video", now, used).blocked)
     check(!focus.evaluate("video", now.plusSeconds(1), used).blocked)
+    val expiredFocus = focus.explain("video", now.plusSeconds(1), used, true)
+        .secondary.single { it.kind == "Focus" }
+    check(expiredFocus.target == "@social")
+    check(expiredFocus.state == ExplanationState.INACTIVE && expiredFocus.untilMs == null)
+    val encodedWindow = WindowRule("@social", setOf(3, 1), 1200, 120)
+    check(encodedWindow.encode() == "@social|1,3|1200|120")
+    check(decodeWindow(encodedWindow.encode()) == encodedWindow)
     val overnight = excluded.copy(schedules = listOf(WindowRule("@social", setOf(1), 1200, 120)))
     check(overnight.evaluate("video", now.plusHours(5), used).blocked)
     check(!overnight.evaluate("video", now.plusHours(6), used).blocked)
@@ -117,3 +177,10 @@ fun main() {
     check(!receipt.permits(7, 1, 4, withDue))
     println("PASS: strict edits, cancellation, budgets, exclusions, focus, overnight schedules and spent time")
 }
+
+private fun gatedPolicy() = BudgetPolicy(relaxTargets = setOf("video"),
+    focus = FocusSession("Study", setOf("video"), 1))
+
+private fun overnightExplanation(now: ZonedDateTime, usage: Map<String, Long>): BlockExplanation =
+    BudgetPolicy(schedules = listOf(WindowRule("video", setOf(1), 1200, 120)))
+        .explain("video", now, usage, false)

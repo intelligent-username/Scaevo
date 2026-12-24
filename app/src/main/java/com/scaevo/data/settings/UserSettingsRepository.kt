@@ -47,6 +47,7 @@ class UserSettingsRepository @Inject constructor(
             .putBoolean(KEY_MONDAY_START, value.mondayStart)
             .putString(KEY_MODE, value.mode.name)
             .putBoolean(KEY_SHOW_APP_NAMES, value.showAppNames)
+            .putBoolean(KEY_LIST_CATEGORIES, value.listCategories)
             .apply()
         _appearance.value = value
         com.scaevo.worker.WidgetRefreshWorker.refresh(context)
@@ -68,7 +69,8 @@ class UserSettingsRepository @Inject constructor(
             weeklyLaunch = source.boolean(KEY_WEEKLY_LAUNCH, defaults.weeklyLaunch),
             mondayStart = source.boolean(KEY_MONDAY_START, defaults.mondayStart),
             mode = appearanceMode(source.string(KEY_MODE), source.all[KEY_DARK_MODE] as? Boolean),
-            showAppNames = source.boolean(KEY_SHOW_APP_NAMES, defaults.showAppNames)
+            showAppNames = source.boolean(KEY_SHOW_APP_NAMES, defaults.showAppNames),
+            listCategories = source.boolean(KEY_LIST_CATEGORIES, defaults.listCategories)
         )
     }
 
@@ -96,5 +98,6 @@ class UserSettingsRepository @Inject constructor(
         private const val KEY_WARNINGS = "warning_minutes"
         private const val KEY_MODE = "appearance_mode"
         private const val KEY_SHOW_APP_NAMES = "appearance_show_app_names"
+        private const val KEY_LIST_CATEGORIES = "appearance_list_categories"
     }
 }

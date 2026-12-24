@@ -23,16 +23,6 @@ data class FocusPreset(val name: String, val minutes: Int, val targets: Set<Stri
     }
 }
 
-fun WindowRule.encode(): String =
-    listOf(target, weekdays.sorted().joinToString(","), startMinute, endMinute).joinToString("|")
-
-fun decodeWindow(value: String): WindowRule {
-    val parts = value.split('|')
-    require(parts.size == 4 && parts[0].isNotBlank())
-    return WindowRule(parts[0], parts[1].split(',').map(String::toInt).toSet(),
-        parts[2].toInt(), parts[3].toInt())
-}
-
 fun Map<String, String>.section(prefix: String): Map<String, String> =
     filterKeys { it.startsWith("$prefix:") }.mapKeys { it.key.substringAfter(':') }
 

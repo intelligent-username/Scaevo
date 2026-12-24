@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +38,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scaevo.data.settings.Palette
 import com.scaevo.data.settings.MainGraph
 import com.scaevo.data.settings.DensityMode
+import com.scaevo.data.settings.PendingCreditConfirmation
+import com.scaevo.focus.creditText
 import java.text.DateFormat
 import java.time.LocalDate
 import java.util.Date
@@ -54,17 +55,20 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val importReview by viewModel.importReview.collectAsStateWithLifecycle()
+    val creditReview by viewModel.creditReview.collectAsStateWithLifecycle()
     val undo by viewModel.undo.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val host = remember { SnackbarHostState() }
     val ledger = settings.ledger
     val days = ledger.delayDays
-    var restore by rememberSaveable { mutableStateOf<String?>(null) }
     var proposed by remember { mutableStateOf<Pair<String, String>?>(null) }
     val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         it?.let { uri -> viewModel.export(uri) }
     }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restore = it?.toString() }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        it?.let { uri -> viewModel.previewImport(uri) }
+    }
     LaunchedEffect(message) {
         message?.let { host.showSnackbar(it); viewModel.message.value = null }
     }
@@ -139,6 +143,10 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     val show = it
                     viewModel.updateAppearance { current -> current.copy(showAppNames = show) }
                 }
+                SettingToggle(if (appearance.listCategories) "List Categories" else "List apps",
+                    appearance.listCategories) { list ->
+                    viewModel.updateAppearance { current -> current.copy(listCategories = list) }
+                }
             }
             Section("Protection") {
             SettingToggle("Delay limit increases", days > 0) { proposed = "delay" to if (it) "1" else "0" }
@@ -210,20 +218,16 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                 }
             }
             Section("Local data") {
-                SettingLink("Save backup", "History, rules and theme", !busy) { backup.launch("Scaevo-${LocalDate.now()}.json") }
-                SettingLink("Import JSON", "Add missing days only", !busy) { open.launch(arrayOf("application/json")) }
+                SettingLink("Save backup", "History, rules, theme and available credit", !busy) { backup.launch("Scaevo-${LocalDate.now()}.json") }
+                SettingLink("Import JSON", "Add missing days; preview credit first", !busy) { open.launch(arrayOf("application/json")) }
             }
             SettingLink("Scaevo app info") {
                 launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
             }
         }
     }
-    restore?.let { uri ->
-        AlertDialog(onDismissRequest = { restore = null }, title = { Text("Import missing days?") },
-            text = { Text("Existing days stay unchanged. Only a fresh setup imports rules and theme. Active focus, pending edits and today’s counters stay on this phone.") },
-            confirmButton = { TextButton(onClick = { viewModel.restore(Uri.parse(uri)); restore = null }) { Text("Import") } },
-            dismissButton = { TextButton(onClick = { restore = null }) { Text("Cancel") } })
-    }
+    importReview?.let { ImportDialog(it, busy, viewModel::confirmImport, viewModel::dismissImport) }
+    creditReview?.let { CreditDialog(it, busy, viewModel::confirmUpdatedCredit, viewModel::declineUpdatedCredit) }
     proposed?.let { (key, value) ->
         val current = ledger.active[key] ?: "0"
         AlertDialog(
@@ -249,6 +253,61 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { proposed = null }) { Text("Cancel") } }
         )
     }
+}
+
+@Composable
+private fun ImportDialog(review: ImportReview, busy: Boolean, confirm: (Boolean) -> Unit, dismiss: () -> Unit) {
+    var importCredit by remember(review) { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) dismiss() },
+        title = { Text("Import missing days?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Existing days stay unchanged. Only a fresh setup imports rules and theme. Active focus, pending edits and today’s counters stay on this phone.")
+                if (review.preview.hasCredit) {
+                    Text("Backup credits: ${creditText(review.preview.importedCreditMs ?: 0)}")
+                    Text("Current balance: ${creditText(review.preview.currentBalanceMs)}")
+                    Text("Estimated after import: ${creditText(review.preview.estimatedBalanceMs)}")
+                    Text("An older backup can restore credits you already spent.")
+                    Text("A running balance can change before confirmation. If it does, review the updated result before credits are applied.")
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(
+                            value = importCredit, enabled = !busy, role = Role.Checkbox, onValueChange = { importCredit = it }
+                        ).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Import Focus/Relax credits", Modifier.weight(1f))
+                        Checkbox(importCredit, null, modifier = Modifier.clearAndSetSemantics {}, enabled = !busy)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { confirm(review.preview.hasCredit && importCredit) }, enabled = !busy) { Text("Import") }
+        },
+        dismissButton = { TextButton(onClick = dismiss, enabled = !busy) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun CreditDialog(
+    pending: PendingCreditConfirmation, busy: Boolean, confirm: () -> Unit, decline: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!busy) decline() },
+        title = { Text("Credit balance changed") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The balance changed while the import ran.")
+                Text("Backup credits: ${creditText(pending.importedMs)}")
+                Text("Updated current balance: ${creditText(pending.currentBalanceMs)}")
+                Text("Updated estimated result: ${creditText(pending.estimatedBalanceMs)}")
+                Text("Days were imported. Rules and theme were restored if this was a fresh setup. Import credits with this updated result?")
+            }
+        },
+        confirmButton = { TextButton(onClick = confirm, enabled = !busy) { Text("Import credits") } },
+        dismissButton = { TextButton(onClick = decline, enabled = !busy) { Text("Keep current balance") } }
+    )
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.scaevo.focus
 
+import android.app.NotificationManager
 import android.app.Service
 import android.app.PendingIntent
 import android.content.Context
@@ -34,13 +35,18 @@ class BankService : Service() {
     override fun onCreate() {
         super.onCreate()
         scope.launch {
-            store.state.collect {
-                if (!it.running && activeRun != null) mutex.withLock {
-                    val latest = store.projected()
-                    if (!latest.running && latest.runId == activeRun) {
+            store.state.collect { latest ->
+                if (!latest.running && activeRun != null) mutex.withLock {
+                    val projected = store.projected()
+                    if (!projected.running && projected.runId == activeRun) {
                         runCatching { BankAlerts.complete(this@BankService, store) }
-                        update(latest)
+                        update(projected)
                     }
+                } else if (latest.running && latest.runId == activeRun && latest.mode == BankMode.Relax) {
+                    // Credit imports can extend a running Relax session; keep its countdown and alarm in step.
+                    BankAlerts.schedule(this@BankService, latest)
+                    getSystemService(NotificationManager::class.java)
+                        ?.notify(BankAlerts.STATUS_ID, notification(latest))
                 }
             }
         }

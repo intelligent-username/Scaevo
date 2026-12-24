@@ -9,7 +9,14 @@ import com.scaevo.data.usage.HourArchive
 import com.scaevo.data.db.AppDatabase
 import com.scaevo.data.db.entity.DailyDeviceSummary
 import com.scaevo.data.db.entity.DailyUsageStat
+import com.scaevo.focus.BankStore
+import com.scaevo.focus.CreditMergeResult
+import com.scaevo.focus.estimateCreditBalance
+import com.scaevo.focus.freshDestination
+import com.scaevo.focus.parseBackupCredit
+import com.scaevo.focus.requestedBackupCredit
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -18,12 +25,30 @@ import org.json.JSONObject
 import java.time.LocalDate
 import javax.inject.Inject
 
+private const val CREDIT_FIELD = "creditBalanceMs"
+
+data class ImportPreview(
+    val days: Int, val hasCredit: Boolean, val importedCreditMs: Long?,
+    val currentBalanceMs: Long, val estimatedBalanceMs: Long, val estimatedFresh: Boolean
+)
+data class PendingCreditConfirmation(
+    val importedMs: Long, val rulesFresh: Boolean, val currentBalanceMs: Long, val estimatedBalanceMs: Long
+)
+data class RestoreOutcome(val message: String, val pendingCredit: PendingCreditConfirmation? = null)
+
+private data class ParsedBackup(
+    val days: List<Pair<DailyDeviceSummary, List<DailyUsageStat>>>,
+    val hourly: Map<Long, Map<String, LongArray>>, val partial: Set<Long>, val blocks: Map<Long, Int>,
+    val values: Map<String, String>, val appearance: Appearance, val creditMs: Long?
+)
+
 class LocalFiles @Inject constructor(
     @ApplicationContext private val context: Context,
     private val db: AppDatabase,
     private val rules: RuleStore,
     private val archive: HourArchive,
-    private val preferences: UserSettingsRepository
+    private val preferences: UserSettingsRepository,
+    private val bank: BankStore
 ) {
     private val stats get() = db.dailyUsageStatDao()
     private val summaries get() = db.dailyDeviceSummaryDao()
@@ -34,6 +59,7 @@ class LocalFiles @Inject constructor(
         val today = LocalDate.now().toEpochDay()
         val rows = stats.getStatsSince(0).first().filter { it.dateEpochDay < today && it.packageName !in excluded }
         val days = rows.groupBy { it.dateEpochDay }
+        val credit = bank.creditSnapshot().state.balanceMs
         val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
         output.bufferedWriter().use { writer ->
                 val history = JSONArray()
@@ -57,6 +83,7 @@ class LocalFiles @Inject constructor(
                 val systemDark = context.resources.configuration.uiMode and
                     Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
                 writer.write(JSONObject().put("scaevo", 1).put("days", history)
+                    .put(CREDIT_FIELD, credit)
                     .put("rules", JSONObject(current.ledger.active))
                     .put("dark", appearance.mode.isDark(systemDark))
                     .put("appearance", appearanceJson(appearance)).toString())
@@ -64,7 +91,56 @@ class LocalFiles @Inject constructor(
         "Exported ${rows.size} completed app records"
     }
 
-    suspend fun restore(uri: Uri): String = withContext(Dispatchers.IO) {
+    suspend fun previewImport(uri: Uri): ImportPreview = withContext(Dispatchers.IO) {
+        val parsed = parseBackup(uri)
+        val snapshot = bank.creditSnapshot()
+        val current = snapshot.state.balanceMs
+        val imported = parsed.creditMs
+        val fresh = imported != null && freshDestination(rules.freshForRestore(), snapshot.untouched)
+        val estimated = imported?.let { estimateCreditBalance(it, current, fresh) } ?: current
+        ImportPreview(parsed.days.size, imported != null, imported, current, estimated, fresh)
+    }
+
+    suspend fun restore(
+        uri: Uri, importCredits: Boolean = true, expectedBalanceMs: Long? = null
+    ): RestoreOutcome = withContext(Dispatchers.IO) {
+        val parsed = parseBackup(uri)
+        val fresh = rules.restoreIfEmpty(parsed.values)
+        if (fresh) preferences.setAppearance(parsed.appearance)
+        val added = restoreDays(parsed)
+        val base = "Restored ${added.size} missing days. " +
+            if (fresh) "Settings restored." else "Existing rules kept."
+        restoreCredit(parsed.creditMs, importCredits, expectedBalanceMs, fresh, base)
+    }
+
+    suspend fun applyCredit(importedMs: Long, rulesFresh: Boolean, expectedBalanceMs: Long): CreditMergeResult =
+        bank.mergeCreditIfUnchanged(importedMs, rulesFresh, expectedBalanceMs)
+
+    private suspend fun restoreCredit(
+        credit: Long?, selected: Boolean, expectedBalanceMs: Long?, fresh: Boolean, base: String
+    ): RestoreOutcome {
+        val requested = requestedBackupCredit(credit, selected)
+            ?: return RestoreOutcome(base + if (credit != null && !selected) " Credit was not imported." else "")
+        return try {
+            val expected = expectedBalanceMs ?: run {
+                val snapshot = bank.creditSnapshot()
+                estimateCreditBalance(requested, snapshot.state.balanceMs, freshDestination(fresh, snapshot.untouched))
+            }
+            when (val result = bank.mergeCreditIfUnchanged(requested, fresh, expected)) {
+                is CreditMergeResult.Applied -> RestoreOutcome("$base Credit restored.")
+                is CreditMergeResult.Changed -> RestoreOutcome(
+                    "$base Balance changed; credit awaits confirmation before applying.",
+                    PendingCreditConfirmation(requested, fresh, result.current.balanceMs, result.estimatedBalanceMs)
+                )
+            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            RestoreOutcome("$base Credit was not imported: ${failure.message ?: "unknown error"}.")
+        }
+    }
+
+    private fun parseBackup(uri: Uri): ParsedBackup {
         val text = checkNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { input ->
             val buffer = CharArray(8192)
             buildString {
@@ -120,16 +196,24 @@ class LocalFiles @Inject constructor(
         val saved = json.getJSONObject("rules")
         val values = saved.keys().asSequence().associateWith { saved.getString(it) }
         val dark = if (json.has("dark")) json.getBoolean("dark") else null
-        val fresh = rules.restoreIfEmpty(values)
-        if (fresh) preferences.setAppearance(readBackupAppearance(json.optJSONObject("appearance"), dark))
+        val appearance = readBackupAppearance(json.optJSONObject("appearance"), dark)
+        val credit = try {
+            parseBackupCredit(json.has(CREDIT_FIELD), json.opt(CREDIT_FIELD))
+        } catch (failure: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid $CREDIT_FIELD: ${failure.message}", failure)
+        }
+        return ParsedBackup(validated, hourly, partial, blocks, values, appearance, credit)
+    }
+
+    private suspend fun restoreDays(parsed: ParsedBackup): Set<Long> {
         val added = mutableSetOf<Long>()
         db.withTransaction {
-            for ((summary, rows) in validated) {
+            for ((summary, rows) in parsed.days) {
                 val key = summary.dateEpochDay
                 if (summaries.getSummaryForDay(key) != null || stats.getStatsForDay(key).isNotEmpty()) continue
-                hourly[key]?.let { archive.save(key, it) }
+                parsed.hourly[key]?.let { archive.save(key, it) }
                 if (rows.isNotEmpty()) stats.upsertAll(rows)
-                if (key !in partial) summaries.upsert(summary)
+                if (key !in parsed.partial) summaries.upsert(summary)
                 added.add(key)
             }
         }
@@ -137,10 +221,10 @@ class LocalFiles @Inject constructor(
         val editor = history.edit()
         for (day in added) {
             val key = LocalDate.ofEpochDay(day).toString()
-            if (!history.contains(key)) blocks[day]?.let { editor.putInt(key, it) }
+            if (!history.contains(key)) parsed.blocks[day]?.let { editor.putInt(key, it) }
         }
         editor.apply()
-        "Restored ${added.size} missing days. " + if (fresh) "Settings restored." else "Existing rules kept."
+        return added
     }
 
     private fun appearanceJson(value: Appearance): JSONObject = JSONObject()
@@ -148,6 +232,7 @@ class LocalFiles @Inject constructor(
         .put("graph", value.graph.name).put("density", value.density.name)
         .put("reducedMotion", value.reducedMotion).put("weeklyLaunch", value.weeklyLaunch)
         .put("mondayStart", value.mondayStart).put("showAppNames", value.showAppNames)
+        .put("listCategories", value.listCategories)
 
     private fun readBackupAppearance(json: JSONObject?, dark: Boolean?): Appearance {
         val defaults = Appearance()
@@ -159,7 +244,8 @@ class LocalFiles @Inject constructor(
             weeklyLaunch = json?.optBoolean("weeklyLaunch", defaults.weeklyLaunch) ?: defaults.weeklyLaunch,
             mondayStart = json?.optBoolean("mondayStart", defaults.mondayStart) ?: defaults.mondayStart,
             mode = appearanceMode(json?.optString("mode"), dark),
-            showAppNames = json?.optBoolean("showAppNames", defaults.showAppNames) ?: defaults.showAppNames
+            showAppNames = json?.optBoolean("showAppNames", defaults.showAppNames) ?: defaults.showAppNames,
+            listCategories = json?.optBoolean("listCategories", defaults.listCategories) ?: defaults.listCategories
         )
     }
 }

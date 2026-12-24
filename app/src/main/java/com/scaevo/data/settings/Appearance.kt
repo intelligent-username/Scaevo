@@ -26,7 +26,8 @@ data class Appearance(
     val weeklyLaunch: Boolean = false,
     val mondayStart: Boolean = false,
     val mode: AppearanceMode = AppearanceMode.System,
-    val showAppNames: Boolean = true
+    val showAppNames: Boolean = true,
+    val listCategories: Boolean = true
 )
 
 val Appearance.weekStart: DayOfWeek
