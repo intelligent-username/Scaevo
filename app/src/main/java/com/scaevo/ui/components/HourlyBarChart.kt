@@ -68,12 +68,11 @@ private class RingCallout(
     val index: Int,
     val midDeg: Float,
     val midRad: Double,
-    val isRight: Boolean,
     val nameLayout: TextLayoutResult,
     val shareLayout: TextLayoutResult,
     val labelWidth: Int,
     val labelHeight: Int,
-    val naturalY: Float,
+    var labelX: Float,
     var labelY: Float
 )
 
@@ -171,16 +170,16 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         val textMeasurer = rememberTextMeasurer()
         val insidePaint = remember(density.density, density.fontScale) {
             AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-                textSize = with(density) { 11.sp.toPx() }
+                textSize = with(density) { 9.5.sp.toPx() }
                 textAlign = AndroidPaint.Align.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             }
         }
         val calloutNameStyle = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 11.sp, lineHeight = 12.5.sp, fontWeight = FontWeight.Medium
+            fontSize = 9.5.sp, lineHeight = 10.5.sp, fontWeight = FontWeight.Medium
         )
         val calloutShareStyle = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.sp, lineHeight = 11.5.sp
+            fontSize = 8.5.sp, lineHeight = 9.5.sp
         )
         BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             val widthPx = with(density) { maxWidth.toPx() }
@@ -191,13 +190,14 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                 val outerR = outerDiameter / 2f
                 val midR = outerR - stroke / 2f
                 val innerR = (outerR - stroke - selectedExtra / 2f).coerceAtLeast(with(density) { 36.dp.toPx() })
-                val connectorGap = with(density) { 16.dp.toPx() }
+                val connectorGap = with(density) { 8.dp.toPx() }
                 val sideSpace = (widthPx - outerDiameter) / 2f
                 val labelMaxW = (sideSpace - connectorGap).coerceAtLeast(with(density) { 40.dp.toPx() }).roundToInt()
                 val textHeight = insidePaint.fontMetrics.descent - insidePaint.fontMetrics.ascent
                 val insideFitsHeight = textHeight + with(density) { 5.dp.toPx() } <= stroke
                 val insidePadX = with(density) { 10.dp.toPx() }
-                val labelGap = with(density) { 6.dp.toPx() }
+                val labelGapX = with(density) { 5.dp.toPx() }
+                val labelGapY = with(density) { 3.dp.toPx() }
                 val insideLabels = LinkedHashMap<Int, Float>()
                 val callouts = mutableListOf<RingCallout>()
                 var start = -90f
@@ -212,8 +212,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                         insideLabels[index] = midDeg
                     } else {
                         val midRad = Math.toRadians(midDeg.toDouble())
-                        val isRight = cos(midRad) >= 0.0
-                        val align = if (isRight) TextAlign.Start else TextAlign.End
+                        val align = if (cos(midRad) >= 0.0) TextAlign.Start else TextAlign.End
                         val nameLayout = textMeasurer.measure(
                             slice.label,
                             style = calloutNameStyle.copy(textAlign = align),
@@ -229,34 +228,96 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                         )
                         val w = maxOf(nameLayout.size.width, shareLayout.size.width)
                         val h = nameLayout.size.height + shareLayout.size.height
-                        val natY = (sin(midRad) * (outerR + selectedExtra / 2f + with(density) { 6.dp.toPx() })).toFloat()
-                        callouts += RingCallout(index, midDeg, midRad, isRight, nameLayout, shareLayout, w, h, natY, natY)
+                        val cosA = cos(midRad).toFloat()
+                        val sinA = sin(midRad).toFloat()
+                        val support = abs(cosA) * w / 2f + abs(sinA) * h / 2f
+                        val radial = outerR + selectedExtra / 2f + connectorGap + support
+                        callouts += RingCallout(index, midDeg, midRad, nameLayout, shareLayout, w, h,
+                            cosA * radial, sinA * radial)
                     }
                     start += angle
                 }
-                fun relaxSide(side: List<RingCallout>) {
-                    if (side.isEmpty()) return
-                    val sorted = side.sortedBy { it.naturalY }
-                    var cursor = Float.NEGATIVE_INFINITY
-                    for (item in sorted) {
-                        val half = item.labelHeight / 2f
-                        item.labelY = maxOf(item.naturalY, cursor + half)
-                        cursor = item.labelY + half + labelGap
+                val minOutside = outerR + selectedExtra / 2f + connectorGap
+                val edgePad = with(density) { 2.dp.toPx() }
+                val halfWidth = widthPx / 2f - edgePad
+                // Labels start right next to their slice and settle outward around the ring,
+                // so clusters distribute around the perimeter instead of stacking on one side.
+                var iteration = 0
+                while (iteration < 140) {
+                    var moved = false
+                    for (i in callouts.indices) {
+                        val a = callouts[i]
+                        for (j in i + 1 until callouts.size) {
+                            val b = callouts[j]
+                            val dx = a.labelX - b.labelX
+                            val dy = a.labelY - b.labelY
+                            val overlapX = (a.labelWidth + b.labelWidth) / 2f + labelGapX - abs(dx)
+                            val overlapY = (a.labelHeight + b.labelHeight) / 2f + labelGapY - abs(dy)
+                            if (overlapX > 0.5f && overlapY > 0.5f) {
+                                if (overlapX < overlapY) {
+                                    val push = overlapX / 2f + 0.25f
+                                    val dir = when {
+                                        dx > 0.01f -> 1f
+                                        dx < -0.01f -> -1f
+                                        (a.index + b.index) % 2 == 0 -> 1f
+                                        else -> -1f
+                                    }
+                                    a.labelX += dir * push
+                                    b.labelX -= dir * push
+                                } else {
+                                    val push = overlapY / 2f + 0.25f
+                                    val dir = when {
+                                        dy > 0.01f -> 1f
+                                        dy < -0.01f -> -1f
+                                        (a.index + b.index) % 2 == 0 -> 1f
+                                        else -> -1f
+                                    }
+                                    a.labelY += dir * push
+                                    b.labelY -= dir * push
+                                }
+                                moved = true
+                            }
+                        }
                     }
-                    val top = sorted.first().labelY - sorted.first().labelHeight / 2f
-                    val bottom = sorted.last().labelY + sorted.last().labelHeight / 2f
-                    val meanNat = sorted.map { it.naturalY }.average().toFloat()
-                    val meanPlaced = (top + bottom) / 2f
-                    val shift = (meanNat - meanPlaced).coerceIn(
-                        -(outerR + with(density) { 28.dp.toPx() }),
-                        outerR + with(density) { 28.dp.toPx() }
-                    )
-                    if (abs(shift) > 1f) {
-                        for (item in sorted) item.labelY += shift
+                    for (item in callouts) {
+                        val halfW = item.labelWidth / 2f
+                        val halfH = item.labelHeight / 2f
+                        val left = item.labelX - halfW
+                        val right = item.labelX + halfW
+                        val top = item.labelY - halfH
+                        val bottom = item.labelY + halfH
+                        val nx = 0f.coerceIn(left, right)
+                        val ny = 0f.coerceIn(top, bottom)
+                        val distance = sqrt(nx * nx + ny * ny)
+                        if (distance < minOutside - 0.5f) {
+                            var ux = 0f
+                            var uy = 0f
+                            if (distance > 0.5f) {
+                                ux = nx / distance
+                                uy = ny / distance
+                            } else {
+                                val center = sqrt(item.labelX * item.labelX + item.labelY * item.labelY)
+                                if (center > 0.5f) {
+                                    ux = item.labelX / center
+                                    uy = item.labelY / center
+                                }
+                            }
+                            val push = minOutside - distance
+                            item.labelX += ux * push
+                            item.labelY += uy * push
+                            moved = true
+                        }
+                        if (left < -halfWidth) {
+                            item.labelX = -halfWidth + halfW
+                            moved = true
+                        } else if (right > halfWidth) {
+                            item.labelX = halfWidth - halfW
+                            moved = true
+                        }
                     }
+                    if (!moved) break
+                    iteration++
                 }
-                relaxSide(callouts.filter { it.isRight })
-                relaxSide(callouts.filter { !it.isRight })
                 val padY = with(density) { 10.dp.toPx() }
                 val ringExtent = outerR + selectedExtra / 2f + padY
                 val minExtent = minOf(-ringExtent, callouts.minOfOrNull { it.labelY - it.labelHeight / 2f - padY } ?: -ringExtent)
@@ -266,8 +327,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                 val hitPad = with(density) { 4.dp.toPx() }
                 val hitRects = LinkedHashMap<Int, Rect>(callouts.size)
                 for (item in callouts) {
-                    val left = if (item.isRight) cx + outerR + connectorGap - hitPad
-                    else cx - outerR - connectorGap - item.labelWidth - hitPad
+                    val left = cx + item.labelX - item.labelWidth / 2f - hitPad
                     val top = cy + item.labelY - item.labelHeight / 2f - hitPad
                     hitRects[item.index] = Rect(left, top, left + item.labelWidth + 2 * hitPad, top + item.labelHeight + 2 * hitPad)
                 }
@@ -276,10 +336,10 @@ fun UsageGraph(data: Report, weekly: Boolean) {
             val canvasHeight = with(density) { plan.canvasHeightPx.toDp() }
             val innerDiameter = (with(density) { (plan.innerR * 2f).toDp() } - 12.dp).coerceAtLeast(0.dp)
             val centerTop = (with(density) { (plan.cy - plan.innerR).toDp() } + 6.dp).coerceAtLeast(0.dp)
-            val linePad = with(density) { 4.dp.toPx() }
-            val dotRadius = with(density) { 2.2.dp.toPx() }
-            val lineStroke = with(density) { 1.25.dp.toPx() }
-            val bendGap = with(density) { 6.dp.toPx() }
+            val linePad = with(density) { 2.dp.toPx() }
+            val dotRadius = with(density) { 2.dp.toPx() }
+            val lineStroke = with(density) { 1.1.dp.toPx() }
+            val bendGap = with(density) { 4.dp.toPx() }
             val baselineOffset = -(insidePaint.fontMetrics.ascent + insidePaint.fontMetrics.descent) / 2f
             ChartTouchArea(data, Modifier.fillMaxWidth().height(canvasHeight), hit = { point, _ ->
                 ringHit(point, plan, slices, data.total)?.let { index ->
@@ -328,10 +388,19 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                         val bendR = plan.outerR + plan.selectedExtra / 2f + bendGap
                         val bendX = plan.cx + cosA * bendR
                         val bendY = plan.cy + sinA * bendR
-                        val endY = plan.cy + item.labelY
-                        val textX = if (item.isRight) plan.cx + plan.outerR + plan.connectorGap
-                        else plan.cx - plan.outerR - plan.connectorGap
-                        val endX = if (item.isRight) textX - linePad else textX + linePad
+                        val boxLeft = plan.cx + item.labelX - item.labelWidth / 2f
+                        val boxTop = plan.cy + item.labelY - item.labelHeight / 2f
+                        val boxRight = boxLeft + item.labelWidth
+                        val boxBottom = boxTop + item.labelHeight
+                        var endX = bendX.coerceIn(boxLeft, boxRight)
+                        var endY = bendY.coerceIn(boxTop, boxBottom)
+                        val toElbowX = bendX - endX
+                        val toElbowY = bendY - endY
+                        val toElbow = sqrt(toElbowX * toElbowX + toElbowY * toElbowY)
+                        if (toElbow > linePad) {
+                            endX += toElbowX / toElbow * linePad
+                            endY += toElbowY / toElbow * linePad
+                        }
                         val leader = androidx.compose.ui.graphics.Path().apply {
                             moveTo(anchorX, anchorY)
                             lineTo(bendX, bendY)
@@ -343,14 +412,23 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                             slice.color.copy(alpha = 0.85f),
                             style = Stroke(lineStroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
-                        val nameTop = endY - item.labelHeight / 2f
-                        val nameX = if (item.isRight) textX else textX - item.nameLayout.size.width
-                        val shareX = if (item.isRight) textX else textX - item.shareLayout.size.width
-                        drawText(item.nameLayout, color = colors.onSurface, topLeft = Offset(nameX, nameTop))
+                        val alignRight = item.labelX < -item.labelWidth * 0.35f
+                        val alignLeft = item.labelX > item.labelWidth * 0.35f
+                        val nameX = when {
+                            alignRight -> boxRight - item.nameLayout.size.width
+                            alignLeft -> boxLeft
+                            else -> boxLeft + (item.labelWidth - item.nameLayout.size.width) / 2f
+                        }
+                        val shareX = when {
+                            alignRight -> boxRight - item.shareLayout.size.width
+                            alignLeft -> boxLeft
+                            else -> boxLeft + (item.labelWidth - item.shareLayout.size.width) / 2f
+                        }
+                        drawText(item.nameLayout, color = colors.onSurface, topLeft = Offset(nameX, boxTop))
                         drawText(
                             item.shareLayout,
                             color = colors.onSurfaceVariant,
-                            topLeft = Offset(shareX, nameTop + item.nameLayout.size.height)
+                            topLeft = Offset(shareX, boxTop + item.nameLayout.size.height)
                         )
                     }
                 }
