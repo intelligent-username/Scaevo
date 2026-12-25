@@ -2,6 +2,7 @@ package com.scaevo.ui.nav
 
 import androidx.compose.runtime.*
 import androidx.compose.animation.*
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -20,7 +21,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import com.scaevo.data.settings.weekStart
 import com.scaevo.ui.components.SegmentBar
 import com.scaevo.ui.components.MorphingTitle
-import com.scaevo.ui.components.SelectionMotionMillis
 import com.scaevo.ui.focus.FocusScreen
 import com.scaevo.ui.theme.LocalAppearance
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +71,6 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     fun report(range: ReportRange, pkg: String? = null) {
         nav.navigate("report/${range.period}/${range.start.toEpochDay()}/${range.end.toEpochDay()}/${android.net.Uri.encode(pkg ?: "-")}")
     }
-    val ms = if (appearance.reducedMotion) 0 else SelectionMotionMillis
     fun index(route: String?): Int = when (route?.substringBefore('/')) {
         "dashboard" -> 0
         "reports", "report" -> 1
@@ -82,6 +81,11 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     var refreshRevision by remember { mutableIntStateOf(0) }
     val root = route in routes
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val rtlSign = if (rtl) -1 else 1
+    val pageMs = if (appearance.reducedMotion) 0 else 300
+    val pageEasing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
+    fun pageDirection(fromRoute: String?, toRoute: String?): Int =
+        (if (index(toRoute) >= index(fromRoute)) 1 else -1) * rtlSign
     val swipe = if (!root) Modifier else Modifier.pointerInput(route, rtl) {
         var distance = 0f
         detectHorizontalDragGestures(
@@ -104,12 +108,26 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
         }
     }
     NavHost(navController = nav, startDestination = "dashboard", modifier = Modifier.weight(1f),
-        enterTransition = { val direction = if (index(targetState.destination.route) >= index(initialState.destination.route)) 1 else -1
-            slideInHorizontally(tween(ms)) { it * direction / 5 } + fadeIn(tween(ms)) + scaleIn(tween(ms), initialScale = .96f) },
-        exitTransition = { val direction = if (index(targetState.destination.route) >= index(initialState.destination.route)) 1 else -1
-            slideOutHorizontally(tween(ms)) { -it * direction / 5 } + fadeOut(tween(ms)) + scaleOut(tween(ms), targetScale = .96f) },
-        popEnterTransition = { slideInHorizontally(tween(ms)) { -it / 5 } + fadeIn(tween(ms)) + scaleIn(tween(ms), initialScale = .96f) },
-        popExitTransition = { slideOutHorizontally(tween(ms)) { it / 5 } + fadeOut(tween(ms)) + scaleOut(tween(ms), targetScale = .96f) }) {
+        enterTransition = {
+            val dir = pageDirection(initialState.destination.route, targetState.destination.route)
+            slideInHorizontally(tween(pageMs, easing = pageEasing)) { it * dir } +
+                scaleIn(tween(pageMs, easing = pageEasing), initialScale = .94f)
+        },
+        exitTransition = {
+            val dir = pageDirection(initialState.destination.route, targetState.destination.route)
+            slideOutHorizontally(tween(pageMs, easing = pageEasing)) { -it / 3 * dir } +
+                scaleOut(tween(pageMs, easing = pageEasing), targetScale = .92f)
+        },
+        popEnterTransition = {
+            val dir = -rtlSign
+            slideInHorizontally(tween(pageMs, easing = pageEasing)) { it / 3 * dir } +
+                scaleIn(tween(pageMs, easing = pageEasing), initialScale = .94f)
+        },
+        popExitTransition = {
+            val dir = -rtlSign
+            slideOutHorizontally(tween(pageMs, easing = pageEasing)) { -it * dir } +
+                scaleOut(tween(pageMs, easing = pageEasing), targetScale = .92f)
+        }) {
         composable("dashboard") {
             DashboardScreen(hiltViewModel(), ::report, refreshRevision)
         }
