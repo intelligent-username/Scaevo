@@ -27,21 +27,21 @@ import kotlinx.coroutines.NonCancellable
 
 internal object BankAlerts {
     const val STATUS = "bank_status"
-    private const val COMPLETE = "bank_complete"
+    private const val COMPLETE = "bank_complete_urgent"
     const val STATUS_ID = 1002
     private const val COMPLETE_ID = 1003
 
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(NotificationChannel(STATUS, "Focus timer", NotificationManager.IMPORTANCE_LOW))
-        manager.createNotificationChannel(NotificationChannel(COMPLETE, "Relax complete", NotificationManager.IMPORTANCE_DEFAULT).apply {
+        manager.createNotificationChannel(NotificationChannel(COMPLETE, "Relax complete", NotificationManager.IMPORTANCE_HIGH).apply {
             enableVibration(false)
         })
     }
 
     fun content(context: Context): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).putExtra("shortcut", "focus")
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(context, STATUS_ID, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
@@ -86,15 +86,28 @@ internal object BankAlerts {
             context.getSystemService(Vibrator::class.java)
         }
         vibrator?.vibrate(VibrationEffect.createOneShot(300, VibrationEffect.DEFAULT_AMPLITUDE))
+        val open = content(context)
         val notification = NotificationCompat.Builder(context, COMPLETE)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Relax complete")
             .setContentText("Your available time has ended.")
-            .setContentIntent(content(context)).setAutoCancel(true).build()
+            .setContentIntent(open)
+            .setFullScreenIntent(open, true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true).build()
         try {
             context.getSystemService(NotificationManager::class.java)?.notify(COMPLETE_ID, notification)
         } catch (_: SecurityException) {
             // Notification permission is optional.
+        }
+        val focus = Intent(context, MainActivity::class.java).putExtra("shortcut", "focus")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        try {
+            context.startActivity(focus)
+        } catch (failure: Exception) {
+            android.util.Log.w("FocusTimer", "Could not open Focus tab", failure)
         }
     }
 }

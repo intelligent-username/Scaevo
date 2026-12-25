@@ -1,26 +1,45 @@
 package com.scaevo.ui.focus
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalDensity
-import com.scaevo.ui.components.SegmentBar
-import com.scaevo.ui.theme.LocalAppearance
-import com.scaevo.ui.theme.seriesColor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.scaevo.focus.BankDay
+import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.theme.LocalAppearance
+import com.scaevo.ui.theme.seriesColor
+import com.scaevo.ui.utils.formatDuration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.scaevo.blocking.section
@@ -28,6 +47,7 @@ import com.scaevo.focus.BankAction
 import com.scaevo.focus.BankMode
 import com.scaevo.ui.blocklist.BlocklistViewModel
 import com.scaevo.ui.blocklist.TargetPicker
+import java.time.LocalDate
 import java.util.Locale
 
 private fun duration(ms: Long): String {
@@ -56,24 +76,44 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
     val selected = remember(rules) { rules.policy().relaxTargets }
     val focus = state.mode == BankMode.Focus
     if (focus && state.running) {
-        // Cover the app chrome only. System Back leaves the screen without stopping the bank.
+        // Pure black fills the display so OLED pixels stay off; tapping anywhere pauses the stopwatch.
+        val pauseInteraction = remember { MutableInteractionSource() }
         Dialog(onDismissRequest = back, properties = DialogProperties(
             usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false
         )) {
-            Surface(Modifier.fillMaxSize(), color = Color.Black, contentColor = Color.White) {
-                Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
-                    .padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
+            val view = LocalView.current
+            DisposableEffect(view) {
+                val window = (view.parent as? DialogWindowProvider)?.window
+                val controller = window?.let { WindowInsetsControllerCompat(it, view) }
+                if (window != null) {
+                    window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+                    window.decorView.setBackgroundColor(AndroidColor.BLACK)
+                    WindowCompat.setDecorFitsSystemWindows(window, false)
+                    controller?.isAppearanceLightStatusBars = false
+                    controller?.isAppearanceLightNavigationBars = false
+                    controller?.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller?.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    runCatching { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+                }
+            }
+            Surface(
+                Modifier.fillMaxSize().clickable(
+                    interactionSource = pauseInteraction,
+                    indication = null,
+                    onClickLabel = "Pause focus timer"
+                ) { viewModel.action(BankAction.Pause) },
+                color = Color.Black, contentColor = Color.White
+            ) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
                     val elapsed = duration(state.sessionMs)
                     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val size = minOf(80f, maxWidth.value / (.63f * elapsed.length) / LocalDensity.current.fontScale)
                         Text(elapsed, fontFamily = FontFamily.Monospace, fontSize = size.sp,
                             lineHeight = (size * 1.2f).sp, maxLines = 1)
                     }
-                    OutlinedButton(onClick = { viewModel.action(BankAction.Pause) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFD0D4D8)),
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("Pause") }
-                    (error ?: storeError?.message)?.let { Text(it, color = Color(0xFFFFB4AB)) }
                 }
             }
         }
@@ -89,16 +129,34 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         SegmentBar(listOf("Focus", "Relax"), if (focus) 0 else 1) {
             if ((it == 0) != focus) viewModel.action(BankAction.Switch)
         }
+        val relaxTotal = state.balanceMs + state.sessionMs
+        val drain by animateFloatAsState(
+            if (!focus && relaxTotal > 0L) state.balanceMs.toFloat() / relaxTotal.toFloat() else 0f,
+            tween(if (LocalAppearance.current.reducedMotion) 0 else 320,
+                easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)),
+            label = "Relax remaining"
+        )
         Surface(shape = RoundedCornerShape(26.dp), color = tone.copy(alpha = .09f),
-            contentColor = MaterialTheme.colorScheme.onSurface) {
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = if (!focus) BorderStroke(4.dp, tone) else null) {
+        Box(Modifier.fillMaxWidth()) {
+        if (!focus && relaxTotal > 0L) Box(Modifier.matchParentSize().padding(4.dp).drawBehind {
+            drawRect(color = tone.copy(alpha = .20f), size = Size(size.width * drain, size.height))
+        })
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(when {
-            state.completed -> "Relax complete"
-            state.running -> if (focus) "Building time" else "Time remaining"
-            state.sessionMs > 0 -> "Paused"
-            else -> if (focus) "Ready to focus" else "Ready to relax"
-        }, style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(when {
+                state.completed -> "Relax complete"
+                state.running -> if (focus) "Building time" else "Time remaining"
+                state.sessionMs > 0 -> "Paused"
+                else -> if (focus) "Ready to focus" else "Ready to relax"
+            }, style = MaterialTheme.typography.titleMedium)
+            if (focus && !state.running && state.sessionMs > 0) TextButton(
+                onClick = { viewModel.action(BankAction.Bank) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Bank") }
+        }
         val time = duration(if (focus) state.sessionMs else state.balanceMs + 999)
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val digits = minOf(54f, maxWidth.value / (.63f * time.length) / LocalDensity.current.fontScale)
@@ -106,9 +164,6 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
                 lineHeight = (digits * 1.2f).sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
         Text("Available ${duration(state.balanceMs)}", style = MaterialTheme.typography.titleMedium)
-        if (!focus && state.balanceMs + state.sessionMs > 0L) LinearProgressIndicator(
-            progress = { state.balanceMs.toFloat() / (state.balanceMs + state.sessionMs) },
-            color = tone, modifier = Modifier.fillMaxWidth().height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = {
                 if (state.running) viewModel.action(BankAction.Pause) else viewModel.start()
@@ -122,10 +177,10 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         }
         }
         }
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         storeError?.let { Text("Timer storage unavailable: ${it.message}", color = MaterialTheme.colorScheme.error) }
-        Text("Each minute of Focus adds one minute of Relax. Both timers keep running with the screen off. Switching pauses the timer.")
-        Text("Background alerts may be delayed by Android.", style = MaterialTheme.typography.bodySmall)
+        Text("Each minute of Focus adds one minute of Relax. Both timers keep running with the screen off.")
         HorizontalDivider()
         Text("Relax access", style = MaterialTheme.typography.titleLarge)
         Text(when {
@@ -143,11 +198,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Choose restricted apps") }
         TextButton(onClick = openPresets, modifier = Modifier.heightIn(min = 48.dp)) { Text("Timed blocking presets →") }
         HorizontalDivider()
-        Text("Recent activity", style = MaterialTheme.typography.titleLarge)
-        if (history.isEmpty()) Text("No recorded days yet.")
-        history.toSortedMap(compareByDescending { it }).forEach { (date, day) ->
-            Text("$date  ·  Focus ${duration(day.focusMs)}  ·  Relax ${duration(day.relaxMs)}")
-        }
+        RecentActivity(history)
         Spacer(Modifier.height(12.dp))
     }
     if (picking) {
@@ -165,5 +216,65 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
                     picking = false
                 }, enabled = apps != null) { Text("Save") }
             }, dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun RecentActivity(history: Map<LocalDate, BankDay>) {
+    val days = history.toSortedMap().toList()
+    val maxTotal = days.maxOfOrNull { it.second.focusMs + it.second.relaxMs } ?: 0L
+    val focusColor = MaterialTheme.colorScheme.primary
+    val relaxColor = seriesColor("@autoFinance")
+    Text("Recent activity", style = MaterialTheme.typography.titleLarge)
+    if (days.isEmpty() || maxTotal <= 0L) {
+        Text("No recorded days yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val locale = Locale.getDefault()
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (days.size == 1) "Today" else "Last ${days.size} days",
+            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LegendDot(focusColor, "Focus")
+        LegendDot(relaxColor, "Relax")
+    }
+    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.Bottom) {
+        days.forEach { (date, day) ->
+            val label = date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, locale)
+            val today = date == LocalDate.now()
+            Column(Modifier.weight(1f).fillMaxHeight().clearAndSetSemantics {
+                contentDescription = "$label: Focus ${formatDuration(day.focusMs)}, " +
+                    "Relax ${formatDuration(day.relaxMs)}"
+            }, horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom) {
+                Column(Modifier.height(100.dp).width(20.dp), verticalArrangement = Arrangement.Bottom) {
+                    if (day.relaxMs > 0) Box(Modifier.fillMaxWidth()
+                        .height((96f * day.relaxMs.toFloat() / maxTotal.toFloat()).coerceAtLeast(2f).dp)
+                        .background(relaxColor, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
+                    if (day.focusMs > 0) Box(Modifier.fillMaxWidth()
+                        .height((96f * day.focusMs.toFloat() / maxTotal.toFloat()).coerceAtLeast(2f).dp)
+                        .background(focusColor, RoundedCornerShape(
+                            topStart = if (day.relaxMs > 0) 0.dp else 4.dp,
+                            topEnd = if (day.relaxMs > 0) 0.dp else 4.dp,
+                            bottomStart = 4.dp, bottomEnd = 4.dp)))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(label, style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (today) FontWeight.Bold else FontWeight.Normal,
+                    color = if (today) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(8.dp).background(color, RoundedCornerShape(2.dp)))
+        Text(label, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

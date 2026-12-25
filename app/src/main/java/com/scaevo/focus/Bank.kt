@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 enum class BankMode { Focus, Relax }
-enum class BankAction { Start, Pause, Switch, Sync }
+enum class BankAction { Start, Pause, Switch, Bank, Sync }
 
 data class BankClock(val elapsedMs: Long, val wallMs: Long, val boot: Int?, val zone: ZoneId)
 data class BankDay(val focusMs: Long, val relaxMs: Long)
@@ -65,6 +65,8 @@ fun reduce(bank: BankLedger, now: BankClock, action: BankAction): BankLedger {
     val updated = when (action) {
         BankAction.Sync -> state
         BankAction.Pause -> state.copy(running = false)
+        BankAction.Bank -> if (state.mode == BankMode.Focus)
+            state.copy(running = false, sessionMs = 0) else state
         BankAction.Switch -> state.copy(
             mode = if (state.mode == BankMode.Focus) BankMode.Relax else BankMode.Focus,
             running = false, sessionMs = 0, completed = false

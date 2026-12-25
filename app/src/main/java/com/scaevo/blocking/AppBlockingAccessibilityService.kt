@@ -1,16 +1,22 @@
 package com.scaevo.blocking
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.app.NotificationCompat
 import com.scaevo.R
 import com.scaevo.data.usage.UsageStatsHelper
@@ -23,6 +29,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +64,41 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var observedPackage: String? = null
     private var lastWindowTime = 0L
     private val scanLock = Mutex()
+    private val handler = Handler(Looper.getMainLooper())
+    private var forceStop: ForceStopRequest? = null
+    private var forceStopStage = 0
+    private class ForceStopRequest(val target: String, val notice: Intent, var deadline: Long)
+    private val forceStopPoll = object : Runnable {
+        override fun run() {
+            val request = forceStop ?: return
+            if (!awake() || SystemClock.uptimeMillis() > request.deadline) {
+                Log.w(TAG, "Force stop UI timed out for ${request.target}")
+                finishForceStop(request)
+                return
+            }
+            val root = rootInActiveWindow
+            if (root == null) {
+                handler.postDelayed(this, 150)
+                return
+            }
+            val clicked = if (forceStopStage == 0) {
+                findForceStopButton(root)?.let(::clickNode) ?: false
+            } else {
+                findConfirmButton(root)?.let(::clickNode) ?: false
+            }
+            if (!clicked) {
+                handler.postDelayed(this, 150)
+                return
+            }
+            if (forceStopStage == 0) {
+                forceStopStage = 1
+                request.deadline = SystemClock.uptimeMillis() + 2_000
+                handler.postDelayed(this, 250)
+            } else {
+                handler.postDelayed({ finishForceStop(request) }, 300)
+            }
+        }
+    }
     private val unlockReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
             if (awake()) evaluateWindow()
@@ -128,6 +170,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun evaluateWindow() {
+        if (forceStop != null) return
         decision?.cancel()
         val scope = connection ?: return
         val target = observedPackage ?: return
@@ -244,17 +287,147 @@ class AppBlockingAccessibilityService : AccessibilityService() {
                                 " · ends " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(end))
                             } ?: "")).take(200)
                     }))
-                try {
-                    startActivity(notice)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Log.w(TAG, "Block notice unavailable", error)
-                }
+                closeBlockedApp(target, notice)
                 return
             }
         }
         Log.w(TAG, "HOME action rejected after retries")
+    }
+
+    private fun closeBlockedApp(packageName: String, notice: Intent) {
+        val manager = getSystemService(ActivityManager::class.java)
+        fun kill() {
+            try {
+                manager?.killBackgroundProcesses(packageName)
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not close blocked app", error)
+            }
+        }
+        // HOME is asynchronous; retry after the blocked task is actually backgrounded.
+        // Android 14+ restricts this to Scaevo's own processes, so fall back to a real force stop.
+        kill()
+        handler.postDelayed({ kill() }, 500)
+        handler.postDelayed({ kill() }, 1_500)
+        val scope = connection
+        if (scope == null) {
+            beginForceStop(packageName, notice)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val rooted = rootForceStop(packageName)
+            withContext(Dispatchers.Main) {
+                if (connection == null) return@withContext
+                if (rooted) showNotice(notice) else beginForceStop(packageName, notice)
+            }
+        }
+    }
+
+    private fun rootForceStop(packageName: String): Boolean {
+        if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) return false
+        return try {
+            val process = ProcessBuilder("su", "-c", "am force-stop $packageName")
+                .redirectErrorStream(true).start()
+            val finished = process.waitFor(2, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                false
+            } else process.exitValue() == 0
+        } catch (cancelled: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    private fun beginForceStop(packageName: String, notice: Intent) {
+        handler.removeCallbacks(forceStopPoll)
+        val request = ForceStopRequest(packageName, notice, SystemClock.uptimeMillis() + 5_000)
+        forceStop = request
+        forceStopStage = 0
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not open app info", error)
+            finishForceStop(request)
+            return
+        }
+        handler.postDelayed(forceStopPoll, 250)
+    }
+
+    private fun finishForceStop(request: ForceStopRequest) {
+        if (forceStop !== request) return
+        handler.removeCallbacks(forceStopPoll)
+        forceStop = null
+        forceStopStage = 0
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        observedPackage = null
+        showNotice(request.notice)
+    }
+
+    private fun showNotice(notice: Intent) {
+        try {
+            startActivity(notice)
+        } catch (error: Exception) {
+            Log.w(TAG, "Block notice unavailable", error)
+        }
+    }
+
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        repeat(4) {
+            val candidate = current ?: return false
+            if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = candidate.parent
+        }
+        return false
+    }
+
+    private fun findNode(node: AccessibilityNodeInfo,
+                         predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (predicate(node)) return node
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            findNode(child, predicate)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findForceStopButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val ids = listOf(
+            "com.android.settings:id/force_stop_button",
+            "com.android.settings:id/force_stop",
+            "com.samsung.android.settings:id/force_stop_button",
+            "com.miui.securitycenter:id/force_stop_button"
+        )
+        for (id in ids) {
+            root.findAccessibilityNodeInfosByViewId(id)
+                ?.firstOrNull { it.isEnabled && it.isVisibleToUser }?.let { return it }
+        }
+        return findNode(root) { node ->
+            if (!node.isEnabled || !node.isVisibleToUser) return@findNode false
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            text == "force stop" || text == "force close" || text == "stop" ||
+                text == "强行停止" || text == "强制停止"
+        }
+    }
+
+    private fun findConfirmButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val ids = listOf("android:id/button1", "com.android.settings:id/button1")
+        for (id in ids) {
+            root.findAccessibilityNodeInfosByViewId(id)
+                ?.firstOrNull { it.isEnabled && it.isVisibleToUser }?.let { return it }
+        }
+        return findNode(root) { node ->
+            if (!node.isEnabled || !node.isVisibleToUser) return@findNode false
+            if (node.viewIdResourceName.orEmpty().contains("force_stop")) return@findNode false
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            text == "ok" || text == "yes" || text == "confirm" || text == "force stop" ||
+                text == "确定" || text == "强制停止" || text == "强行停止"
+        }
     }
 
     private fun warn(target: String, label: String, minutes: Int) {
@@ -294,6 +467,9 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         connection?.cancel()
         connection = null
         decision = null
+        handler.removeCallbacksAndMessages(null)
+        forceStop = null
+        forceStopStage = 0
         observedPackage = null
         connected.value = false
         stopService(Intent(this, BlockingForegroundService::class.java))
