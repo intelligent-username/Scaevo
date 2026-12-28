@@ -89,6 +89,15 @@ internal class BlockOverlay(
         check(Looper.myLooper() == Looper.getMainLooper())
         root?.let {
             if (it.parent == null || it.disposed) return false
+            if (it.pane != model.pane) {
+                try {
+                    windows.updateViewLayout(it, layout(model.pane))
+                } catch (_: IllegalArgumentException) {
+                    return false
+                } catch (_: SecurityException) {
+                    return false
+                }
+            }
             it.update(model, onExit)
             return true
         }
@@ -98,7 +107,7 @@ internal class BlockOverlay(
         attachment.install(view)
         try {
             view.install(preferences) { if (root === view) onFirstDraw(it) }
-            model.pane?.let { verifyPlacement(view, it) }
+            verifyPlacement(view)
             windows.addView(view, layout(model.pane))
             return root === view
         } catch (failure: RuntimeException) {
@@ -111,10 +120,11 @@ internal class BlockOverlay(
         }
     }
 
-    private fun verifyPlacement(view: OverlayRoot, pane: Pane) {
+    private fun verifyPlacement(view: OverlayRoot) {
         val position = IntArray(2)
         var invalid = false
         view.viewTreeObserver.addOnPreDrawListener {
+            val pane = view.pane ?: return@addOnPreDrawListener true
             view.getLocationOnScreen(position)
             if (!invalid && (position[0] != pane.left || position[1] != pane.top ||
                     view.width != pane.right - pane.left || view.height != pane.bottom - pane.top)) {
@@ -127,7 +137,7 @@ internal class BlockOverlay(
 
     private fun layout(pane: Pane?) = WindowManager.LayoutParams(
         MATCH_PARENT, MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-        0, PixelFormat.OPAQUE
+        0, PixelFormat.TRANSLUCENT
     ).apply {
         title = OVERLAY_WINDOW_TITLE
         windowAnimations = 0
@@ -147,8 +157,7 @@ internal class BlockOverlay(
             width = pane.right - pane.left
             height = pane.bottom - pane.top
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         } else {
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
@@ -178,6 +187,7 @@ private class OverlayRoot(
     override val savedStateRegistry get() = saved.savedStateRegistry
     private val compose = ComposeView(context)
     private var model by mutableStateOf(initial, referentialEqualityPolicy())
+    val pane get() = model.pane
     private var drawn: BlockOverlayModel? = null
     private var unregisterBack: (() -> Unit)? = null
     var disposed = false
@@ -228,7 +238,7 @@ private class OverlayRoot(
     private fun registerBack() {
         val dispatcher = findOnBackInvokedDispatcher() ?: return
         val consume = OnBackInvokedCallback { }
-        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, consume)
+        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, consume)
         unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(consume) }
     }
 

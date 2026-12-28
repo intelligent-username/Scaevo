@@ -3,6 +3,8 @@
 # Project specific
 note/
 notes/
+Verification.html
+verification.html
 *.lnk
 
 # Gradle files

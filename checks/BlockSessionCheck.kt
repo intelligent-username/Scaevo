@@ -129,6 +129,41 @@ private fun surfaceChecks() {
     check(resolveSurface(listOf(appLeft, appRight), bars, full) == Surface.App("com.app", left))
 }
 
+private fun coverContinuity() {
+    val tracker = CoveredWindow()
+    val area = Pane(0, 0, 1080, 2400)
+    val app = WindowIdentity(41, WindowKind.App, "blocked", focused = true, bounds = area)
+    val own = WindowIdentity(42, WindowKind.Own, focused = true, bounds = area)
+    val home = app.copy(id = 43, owner = "launcher")
+    fun resolve(vararg windows: WindowIdentity, hint: String? = null, keep: String? = "blocked") =
+        tracker.resolve(windows.toList(), setOf("launcher"), area, null, hint, keep)
+
+    check(resolve(app, keep = null) == Surface.App("blocked"))
+    val unfocused = app.copy(focused = false)
+    val noRoot = unfocused.copy(owner = null)
+    var session = BlockSession(1).app("blocked").reduce(Signal.Cover)
+    val original = session.token(1, 1)
+    repeat(100) {
+        val surface = when (it % 4) {
+            0 -> resolve(unfocused)
+            1 -> resolve(own, noRoot)
+            2 -> resolve(own, unfocused, hint = "launcher")
+            else -> resolve(app)
+        }
+        session = session.reduce(Signal.Observe(surface))
+        check(session.phase == Phase.Covered && session.token(1, 1) == original)
+    }
+    check(resolve(home, own, unfocused) == Surface.Essential)
+    check(resolve(app.copy(owner = "allowed")) == Surface.App("allowed"))
+    check(resolve(noRoot.copy(id = 99)) == Surface.Unknown)
+    check(resolve(app, keep = null) == Surface.App("blocked"))
+    check(resolve(own, noRoot.copy(id = 99)) == Surface.Unknown)
+    check(resolve(own, noRoot) == Surface.Unknown)
+    check(resolve(app, keep = null) == Surface.App("blocked"))
+    tracker.clear()
+    check(resolve(noRoot) == Surface.Unknown)
+}
+
 fun main() {
     val first = BlockSession(1).app("A", 100).reduce(Signal.Cover)
     eventOrder(first)
@@ -136,4 +171,5 @@ fun main() {
     exits(first)
     invalidations(first)
     surfaceChecks()
+    coverContinuity()
 }

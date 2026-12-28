@@ -21,6 +21,42 @@ internal data class WindowIdentity(
 
 internal fun secondaryDisplay(displayId: Int) = displayId > 0
 
+/** Focus belongs to the cover after attachment. Track the application window separately. */
+internal class CoveredWindow {
+    private var id: Int? = null
+    private var owner: String? = null
+
+    fun clear() {
+        id = null
+        owner = null
+    }
+
+    fun resolve(
+        windows: List<WindowIdentity>, essential: Set<String>, area: Pane?,
+        eventId: Int?, eventOwner: String?, covered: String?
+    ): Surface {
+        val apps = windows.filter { it.kind == WindowKind.App && !it.pip }
+        val anchor = apps.firstOrNull { it.id == id && covered != null && covered == owner &&
+            (it.owner == null || it.owner == covered) }
+        // Never reuse a package for a replacement window, even during a focus gap.
+        if (anchor == null) clear()
+        val stable = if (anchor != null && apps.none { it !== anchor && it.foreground } &&
+            apps.firstOrNull() === anchor) {
+            windows.map { if (it === anchor) it.copy(owner = covered, active = true) else it }
+        } else windows
+        val result = resolveSurface(stable, essential, area, eventId, eventOwner, covered)
+        if (result is Surface.App) {
+            val target = apps.firstOrNull { it.owner == result.packageName && it.focused }
+                ?: apps.firstOrNull { it.owner == result.packageName }
+            if (target != null) {
+                id = target.id.takeIf { it >= 0 }
+                owner = result.packageName
+            }
+        }
+        return result
+    }
+}
+
 /** Keep a failed target gated even when a duplicate event arrives before its retry. */
 internal class CoverRecovery {
     private var target: String? = null
@@ -88,7 +124,7 @@ internal fun resolveSurface(
     if (source?.kind == WindowKind.Own) return Surface.Overlay
     if (source?.kind == WindowKind.Ime ||
         source == null && windows.any { it.kind == WindowKind.Ime && it.foreground }) return Surface.Ime
-    if (eventOwner in essential) return Surface.Essential
+    if (keep == null && eventOwner in essential) return Surface.Essential
     if (apps.isEmpty()) return Surface.Unknown
     val ownFocus = windows.any { it.kind == WindowKind.Own && it.foreground }
     val allOwners = apps.map { it.owner }.distinct()

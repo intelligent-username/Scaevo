@@ -11,6 +11,7 @@ import com.scaevo.blocking.AppBlockingAccessibilityService
 import com.scaevo.blocking.RuleStore
 import com.scaevo.blocking.suggestedCategory
 import com.scaevo.data.usage.UsageStatsHelper
+import com.scaevo.ui.utils.requireBlockingAccess
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -92,6 +93,7 @@ class BlocklistViewModel @Inject constructor(
     }
 
     fun save(changes: Map<String, String?>) {
+        if (changes.values.any { it != null } && !hasAccess()) return
         runAction {
             val saved = rules.editAll(changes)
             feedback.value = if (changes.keys.any { it in saved.ledger.pending }) "Change scheduled" else "Saved"
@@ -99,5 +101,9 @@ class BlocklistViewModel @Inject constructor(
     }
 
     fun cancel(key: String) = runAction { rules.cancel(key) }
-    fun start(id: String) = runAction { rules.startFocus(id) }
+    private fun hasAccess() = requireBlockingAccess(context) { feedback.value = it }
+
+    fun start(id: String) {
+        if (hasAccess()) runAction { rules.startFocus(id) }
+    }
 }

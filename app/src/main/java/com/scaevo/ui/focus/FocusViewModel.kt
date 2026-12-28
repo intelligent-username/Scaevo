@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scaevo.focus.BankAction
+import com.scaevo.focus.BankMode
 import com.scaevo.focus.BankDay
 import com.scaevo.focus.BankService
 import com.scaevo.focus.BankStore
 import com.scaevo.focus.BankAlerts
+import com.scaevo.ui.utils.requireBlockingAccess
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.LocalDate
@@ -79,6 +81,8 @@ class FocusViewModel @Inject constructor(
     }
 
     fun start() {
+        if (display.value.mode == BankMode.Focus &&
+            !requireBlockingAccess(context) { error.value = it }) return
         error.value = null
         try {
             BankService.start(context, bank.projected().runId)

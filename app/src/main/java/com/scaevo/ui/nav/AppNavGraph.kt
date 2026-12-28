@@ -54,7 +54,7 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     fun ready() = helper.hasUsagePermission() && isAccessibilityServiceEnabled(context)
     var granted by remember { mutableStateOf(ready()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (!ready()) granted = false
+        granted = ready()
     }
     if (!granted) {
         PermissionsScreen(onAllGranted = { granted = ready() }, usageStatsHelper = helper)

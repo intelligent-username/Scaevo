@@ -46,7 +46,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +74,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var roles: Set<String>? = null
     private var rolesJob: Job? = null
     private var retryFrame: Job? = null
+    private val coveredWindow = CoveredWindow()
     private var wake: Job? = null
     private var safety: Job? = null
     private var exitTimeout: Job? = null
@@ -109,27 +109,38 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (event.eventTime < session.lastEventTime) return
         val stateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (!stateChange && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
+        if (stateChange && event.packageName?.toString() == packageName && overlay.attached &&
+            session.phase != Phase.Leaving) return
         accept(Observation(event.windowId, event.packageName?.toString()?.takeIf { it.isNotBlank() },
             stateChange, event.eventTime, receipt))
     }
 
     /** Serialize foreground transitions before running any policy or asynchronous work. */
-    private fun accept(event: Observation? = null, retry: Boolean = true, refresh: Boolean = false) {
+    private fun accept(event: Observation? = null, refresh: Boolean = false, finalAttempt: Boolean = false) {
         if (connection == null) return
         if (!awake()) return suspendTracking()
         val surface = inspect(event)
+        // Do not destroy the window in response to its own focus transfer. The retry
+        // job has a fixed deadline: a stream of unknown events cannot extend it.
+        if (surface == Surface.Unknown && !finalAttempt) {
+            retryInspection()
+            return
+        }
         val previous = session
         session = session.reduce(Signal.Observe(surface, event?.time))
         if (surface == Surface.Ime || surface == Surface.Overlay) return
         val changed = previous.foregroundEpoch != session.foregroundEpoch
         if (changed) resetTarget()
         if (surface == Surface.Unknown) {
+            mark("unresolved")
             hide()
-            if (retry) retryInspection()
             return
         }
+        val recovering = retryFrame?.isActive == true
         retryFrame?.cancel()
+        retryFrame = null
         if (surface == Surface.Essential) {
+            if (model != null) mark("essential")
             countedTarget = null
             recovery.select(null)
             hide()
@@ -137,10 +148,6 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         }
         val nextPane = (surface as Surface.App).pane
         val resized = pane != nextPane
-        if (resized && model != null) {
-            session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
-            hide()
-        }
         pane = nextPane
         if (changed) {
             recovery.select(session.target)
@@ -148,15 +155,19 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             trace++
             event?.let { mark("event", it.time); mark("receipt", it.receipt) }
         }
-        if (changed || refresh || resized) reconcile()
+        if (changed || refresh || resized || recovering) reconcile()
     }
 
     private fun retryInspection() {
         if (retryFrame?.isActive == true) return
         retryFrame = connection?.launch {
-            awaitFrame()
+            for (wait in listOf(16L, 48L, 112L)) {
+                delay(wait)
+                accept(refresh = true)
+            }
+            delay(224L)
             retryFrame = null
-            accept(retry = false, refresh = true)
+            accept(finalAttempt = true, refresh = true)
         }
     }
 
@@ -184,7 +195,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         // tear the cover down in a loop. Resolve our own package from the window list only.
         val state = event?.takeIf { it.stateChange && !it.pkg.isNullOrBlank() && it.pkg != packageName }
         val keep = session.target?.takeIf { overlay.attached }
-        return resolveSurface(primary, roles.orEmpty(), safeArea(),
+        return coveredWindow.resolve(primary, roles.orEmpty(), safeArea(),
             state?.id?.takeIf { it >= 0 }, state?.pkg, keep)
     }
 
@@ -378,6 +389,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
 
     private fun lostCover() {
         if (model == null) return
+        mark("lost")
         val leaving = session.phase == Phase.Leaving
         session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
         wake?.cancel()
@@ -412,6 +424,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         safety?.cancel()
         safety = null
         if (model == null) return
+        mark("remove")
+        coveredWindow.clear()
         model = null
         retryExit = false
         opaqueDrawn = false
