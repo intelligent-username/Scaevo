@@ -74,6 +74,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var roles: Set<String>? = null
     private var rolesJob: Job? = null
     private var retryFrame: Job? = null
+    private var pendingWindows: Job? = null
+    private val owners = mutableMapOf<Int, String>()
     private val coveredWindow = CoveredWindow()
     private var wake: Job? = null
     private var safety: Job? = null
@@ -111,6 +113,18 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (!stateChange && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
         if (stateChange && event.packageName?.toString() == packageName && overlay.attached &&
             session.phase != Phase.Leaving) return
+        // Window animation and inset changes arrive in bursts. Read the live list once
+        // per frame, but never queue a foreground change behind a geometry update.
+        if (!stateChange) {
+            if (pendingWindows?.isActive != true) pendingWindows = connection?.launch {
+                delay(16L)
+                pendingWindows = null
+                accept()
+            }
+            return
+        }
+        pendingWindows?.cancel()
+        if (owners[event.windowId] != event.packageName?.toString()) owners.remove(event.windowId)
         accept(Observation(event.windowId, event.packageName?.toString()?.takeIf { it.isNotBlank() },
             stateChange, event.eventTime, receipt))
     }
@@ -187,15 +201,21 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun classify(list: List<AccessibilityWindowInfo>, event: Observation?): Surface {
-        val primary = list.filter {
+        val visible = list.filter {
             Build.VERSION.SDK_INT < 30 || it.displayId == Display.DEFAULT_DISPLAY
-        }.map { identity(it) }
+        }
+        // Root lookup is synchronous cross-process work. Only cache successful
+        // lookups for the lifetime of a continuously visible application window.
+        owners.keys.removeAll { id -> visible.none { it.id == id && it.type == AccessibilityWindowInfo.TYPE_APPLICATION } }
+        val primary = visible.map { identity(it) }
         // Our own package emits events for the overlay window itself. Never use those
         // event hints: a stale window list would classify the overlay as essential and
         // tear the cover down in a loop. Resolve our own package from the window list only.
         val state = event?.takeIf { it.stateChange && !it.pkg.isNullOrBlank() && it.pkg != packageName }
         val keep = session.target?.takeIf { overlay.attached }
-        return coveredWindow.resolve(primary, roles.orEmpty(), safeArea(),
+        val area = if (primary.any { it.kind == WindowKind.App && it.owner != null && it.owner !in roles.orEmpty() })
+            safeArea() else null
+        return coveredWindow.resolve(primary, roles.orEmpty(), area,
             state?.id?.takeIf { it >= 0 }, state?.pkg, keep)
     }
 
@@ -209,7 +229,9 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         }
         val region = Region()
         if (Build.VERSION.SDK_INT >= 30) window.getRegionInScreen(region)
-        val owner = if (kind == WindowKind.App) appPackage(window) else null
+        val owner = if (kind == WindowKind.App && !window.isInPictureInPictureMode) {
+            owners[window.id] ?: appPackage(window)?.also { if (window.id >= 0) owners[window.id] = it }
+        } else null
         return WindowIdentity(window.id, kind, owner, window.isActive, window.isFocused,
             window.isInPictureInPictureMode, region.bounds.pane(), region.isRect)
     }
@@ -688,6 +710,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun suspendTracking() {
+        pendingWindows?.cancel()
+        owners.clear()
         retryFrame?.cancel()
         session = session.reduce(Signal.Lock)
         resetTarget()

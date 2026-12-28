@@ -1,5 +1,6 @@
 package com.scaevo.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,14 +22,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.scaevo.ui.theme.LocalAppearance
+
+/** Reveal one incoming layer without composing a second chart or list. */
+@Composable
+internal fun Modifier.subtabMotion(selection: Any, ready: Boolean = true): Modifier {
+    if (LocalAppearance.current.reducedMotion) return this
+    var previous by remember { mutableStateOf(selection) }
+    val reveal = remember(selection, ready) {
+        Animatable(if (ready && previous != selection) 0f else 1f)
+    }
+    LaunchedEffect(reveal) {
+        if (ready && previous != selection) {
+            previous = selection
+            reveal.animateTo(1f, tween(145))
+        }
+    }
+    return graphicsLayer {
+        val remaining = 1f - reveal.value
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        alpha = 1f - .48f * remaining
+        translationY = 5.dp.toPx() * remaining
+    }
+}
 
 @Composable
 fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifier,
@@ -52,7 +77,7 @@ fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifie
         }
         Box(Modifier.align(Alignment.Center).horizontalScroll(scroll, enabled = width * labels.size > viewport)) {
             Box(Modifier.matchParentSize()) {
-                Box(Modifier.offset(x = position).width(width).fillMaxHeight()
+                Box(Modifier.offset { IntOffset(position.roundToPx(), 0) }.width(width).fillMaxHeight()
                     .shadow(2.dp, inner).background(colors.surface, inner).border(1.dp, colors.primary, inner))
             }
             Row(Modifier.selectableGroup().height(IntrinsicSize.Min)) {

@@ -29,6 +29,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.scaevo.ui.components.UsageGraph
 import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.components.subtabMotion
 import com.scaevo.ui.theme.LocalAppearance
 import com.scaevo.ui.theme.seriesColor
 import com.scaevo.data.settings.weekStart
@@ -136,8 +137,9 @@ fun ReportScreen(
             if (nested) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         })
     }) { inset ->
+        val content = Modifier.fillMaxSize().padding(inset).subtabMotion(period, report != null)
         androidx.compose.runtime.key(range) {
-            LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+            LazyColumn(content, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
                 item {
                     SegmentBar(Period.entries.map { it.name }, period.ordinal) { index ->
                         val type = Period.entries[index]

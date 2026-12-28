@@ -76,7 +76,7 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val rtlSign = if (rtl) -1 else 1
     val pageMs = if (appearance.reducedMotion) 0 else 300
-    val pageEasing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)
+    val pageEasing = CubicBezierEasing(0.32f, 0f, 0.22f, 1f)
     fun index(route: String?): Int = when (route?.substringBefore('/')) {
         "main" -> pagerState.currentPage
         "dashboard" -> 0
@@ -92,7 +92,11 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
         if (route != "main") nav.popBackStack("main", false)
         pagerScope.launch {
             if (appearance.reducedMotion) pagerState.scrollToPage(index)
-            else pagerState.animateScrollToPage(index, animationSpec = tween(pageMs, easing = pageEasing))
+            else {
+                val steps = kotlin.math.abs(index - pagerState.currentPage)
+                val duration = pageMs + 45 * (steps - 1).coerceAtLeast(0)
+                pagerState.animateScrollToPage(index, animationSpec = tween(duration, easing = pageEasing))
+            }
         }
     }
     fun openNested(dest: String) {
@@ -145,12 +149,11 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
             composable("main") {
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                     pageStates.SaveableStateProvider(routes[page]) {
-                        val distance = kotlin.math.abs(
-                            (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                        ).coerceIn(0f, 1f)
-                        val transformation = if (appearance.reducedMotion) 0f else distance
                         Box(
                             Modifier.fillMaxSize().graphicsLayer {
+                                val transformation = if (appearance.reducedMotion) 0f else kotlin.math.abs(
+                                    (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                                ).coerceIn(0f, 1f)
                                 val scale = 1f - transformation * .08f
                                 scaleX = scale
                                 scaleY = scale

@@ -1,7 +1,7 @@
 package com.scaevo.ui.blocklist
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -51,7 +51,7 @@ import com.scaevo.blocking.section
 import com.scaevo.ui.components.AppLimitProgressBar
 import com.scaevo.ui.components.CategoryIcon
 import com.scaevo.ui.components.InstalledIcon
-import com.scaevo.ui.components.SelectionMotionMillis
+import com.scaevo.ui.components.subtabMotion
 import java.text.DateFormat
 import java.time.ZonedDateTime
 import java.time.Instant
@@ -78,7 +78,6 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
     val timeline = remember(settings.ledger, timelineNow) { upcomingChanges(settings.ledger, timelineNow) }
     val policy = remember(settings) { settings.policy() }
     val counts = remember(policy) { policy.categories.values.groupingBy { it }.eachCount() }
-    val duration = if (LocalAppearance.current.reducedMotion) 0 else SelectionMotionMillis
     val showAppNames = LocalAppearance.current.showAppNames
     val apps = installed.orEmpty()
     val self = androidx.compose.ui.platform.LocalContext.current.packageName
@@ -111,14 +110,10 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
         }
     ) { padding ->
         Column(Modifier.padding(padding)) {
-            AnimatedContent(targetState = appMode, transitionSpec = {
-                val direction = if (targetState) 1 else -1
-                (slideInHorizontally(tween(duration)) { it * direction / 3 } + fadeIn(tween(duration)) +
-                    scaleIn(tween(duration), initialScale = .94f)) togetherWith
-                    (slideOutHorizontally(tween(duration)) { -it * direction / 3 } + fadeOut(tween(duration)) +
-                        scaleOut(tween(duration), targetScale = .94f))
-            }, label = "Budget mode") { appsMode ->
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            val appsMode = appMode
+            val content = Modifier.fillMaxSize().subtabMotion(appsMode)
+            androidx.compose.runtime.key(appsMode) {
+                LazyColumn(content, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

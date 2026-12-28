@@ -107,7 +107,8 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     val chartColors = rememberChartColors(chartIds)
     val live = !weekly && range.start == today
     val period = if (live) "today" else if (weekly) "week" else "day"
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+    LazyColumn(Modifier.fillMaxSize().subtabMotion(weekly, report != null && (!weekly || graphData != null)),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
         item {
             if (!connected) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text("Blocking disconnected · Check access", color = colors.error)

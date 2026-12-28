@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.scaevo.focus.BankDay
 import com.scaevo.ui.components.SegmentBar
+import com.scaevo.ui.components.subtabMotion
 import com.scaevo.ui.theme.LocalAppearance
 import com.scaevo.ui.theme.seriesColor
 import com.scaevo.ui.utils.formatDuration
@@ -143,7 +144,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
                 easing = CubicBezierEasing(0.2f, 0.7f, 0.2f, 1f)),
             label = "Relax remaining"
         )
-        Surface(shape = RoundedCornerShape(26.dp), color = tone.copy(alpha = .09f),
+        Surface(modifier = Modifier.subtabMotion(focus), shape = RoundedCornerShape(26.dp), color = tone.copy(alpha = .09f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = if (!focus) BorderStroke(4.dp, tone) else null) {
         Box(Modifier.fillMaxWidth()) {
