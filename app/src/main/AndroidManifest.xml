@@ -17,7 +17,6 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
-    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
@@ -49,13 +48,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity
-            android:name=".blocking.BlockedActivity"
-            android:exported="false"
-            android:noHistory="true"
-            android:excludeFromRecents="true"
-            android:taskAffinity="com.scaevo.interruption" />
 
         <activity android:name=".widget.WidgetConfigActivity" android:exported="true"
             android:theme="@style/Theme.Scaevo">

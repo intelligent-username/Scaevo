@@ -11,6 +11,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.ZoneId
 import javax.inject.Inject
 
+private const val LEGACY_BLOCKED_ACTIVITY = "com.scaevo.blocking.BlockedActivity"
+
 class UsageStatsHelper @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
@@ -39,7 +41,7 @@ class UsageStatsHelper @Inject constructor(
                 Event.ACTIVITY_RESUMED -> timeline.resume(
                     time, event.packageName?.takeUnless {
                         it.isBlank() || it in ignored ||
-                            (it == context.packageName && event.className == com.scaevo.blocking.BlockedActivity::class.java.name)
+                            (it == context.packageName && event.className == LEGACY_BLOCKED_ACTIVITY)
                     }, event.className
                 )
                 Event.ACTIVITY_PAUSED, Event.ACTIVITY_STOPPED ->

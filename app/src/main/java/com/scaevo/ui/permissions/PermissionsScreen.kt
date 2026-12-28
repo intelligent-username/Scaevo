@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.scaevo.R
 import com.scaevo.data.usage.UsageStatsHelper
 import com.scaevo.blocking.AppBlockingAccessibilityService
 import com.scaevo.ui.utils.isAccessibilityServiceEnabled
@@ -69,7 +70,8 @@ fun PermissionsScreen(onAllGranted: () -> Unit, usageStatsHelper: UsageStatsHelp
                 offerRecovery = Build.VERSION.SDK_INT >= 33
             }
         }
-        Access("Accessibility", "Turn on Scaevo to detect blocked apps and return to Home. If Android shows a list, choose Installed apps, then Scaevo.", service) {
+        Access("Accessibility", context.getString(R.string.accessibility_service_description) +
+            " If Android shows a list, choose Installed apps, then Scaevo.", service) {
             val component = ComponentName(context, AppBlockingAccessibilityService::class.java).flattenToString()
             // Some Android builds support the service detail action. Others only expose the list.
             open(Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")

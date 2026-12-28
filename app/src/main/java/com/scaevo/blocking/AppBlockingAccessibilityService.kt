@@ -1,44 +1,52 @@
 package com.scaevo.blocking
 
 import android.accessibilityservice.AccessibilityService
-import android.app.ActivityManager
+import android.app.AppOpsManager
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Handler
-import android.os.Looper
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.scaevo.MainActivity
 import com.scaevo.R
-import com.scaevo.data.usage.UsageStatsHelper
+import com.scaevo.blocking.BlockSession.Phase
+import com.scaevo.blocking.BlockSession.Signal
+import com.scaevo.blocking.BlockSession.Surface
 import com.scaevo.data.settings.UserSettingsRepository
-import com.scaevo.focus.BankMode
+import com.scaevo.data.usage.UsageStatsHelper
 import com.scaevo.focus.BankStore
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import java.time.LocalDate
 import java.time.ZonedDateTime
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,62 +54,434 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class AppBlockingAccessibilityService : AccessibilityService() {
-
     private val entryPoint by lazy {
-        EntryPointAccessors.fromApplication(
-            applicationContext,
-            BlockingServiceEntryPoint::class.java
-        )
+        EntryPointAccessors.fromApplication(applicationContext, BlockingServiceEntryPoint::class.java)
     }
     private val rules by lazy { entryPoint.ruleStore() }
     private val usageStatsHelper by lazy { entryPoint.usageStatsHelper() }
     private val bank by lazy { entryPoint.bankStore() }
     private val preferences by lazy { entryPoint.userSettingsRepository() }
     private val history by lazy { getSharedPreferences("interventions", MODE_PRIVATE) }
+    private val overlay by lazy { BlockOverlay(this, preferences, ::onFirstDraw) }
+    private val ops by lazy { getSystemService(APP_OPS_SERVICE) as AppOpsManager }
+    private val debug by lazy { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
 
     private var connection: CoroutineScope? = null
-    private var decision: Job? = null
-    private var observedPackage: String? = null
-    private var lastWindowTime = 0L
-    private val scanLock = Mutex()
-    private val handler = Handler(Looper.getMainLooper())
-    private var forceStop: ForceStopRequest? = null
-    private var forceStopStage = 0
-    private class ForceStopRequest(val target: String, val notice: Intent, var deadline: Long)
-    private val forceStopPoll = object : Runnable {
-        override fun run() {
-            val request = forceStop ?: return
-            if (!awake() || SystemClock.uptimeMillis() > request.deadline) {
-                Log.w(TAG, "Force stop UI timed out for ${request.target}")
-                finishForceStop(request)
-                return
+    private var session = BlockSession(0, connected = false)
+    private var roles: Set<String>? = null
+    private var rolesJob: Job? = null
+    private var retryFrame: Job? = null
+    private var wake: Job? = null
+    private var safety: Job? = null
+    private var exitTimeout: Job? = null
+    private var ruleWake: Job? = null
+    private var settings: RuleSettings? = null
+    private var rulesReady = false
+    private var bankReady = false
+    private var bankFailed = false
+    private var rejected = false
+    private var usage = BlockingUsage()
+    private var sampleSequence = 0L
+    private var model: BlockOverlayModel? = null
+    private var label = ""
+    private var labelJob: Job? = null
+    private var retryExit = false
+    private var trace = 0L
+    private var opaqueDrawn = false
+
+    private data class Observation(
+        val id: Int, val pkg: String?, val stateChange: Boolean,
+        val time: Long, val receipt: Long, val secondary: Boolean
+    )
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val receipt = SystemClock.uptimeMillis()
+        if (event == null || connection == null || event.eventTime < session.lastEventTime) return
+        val stateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (!stateChange && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
+        val secondary = Build.VERSION.SDK_INT >= 33 && event.displayId > Display.DEFAULT_DISPLAY
+        accept(Observation(event.windowId, event.packageName?.toString()?.takeIf { it.isNotBlank() },
+            stateChange, event.eventTime, receipt, secondary))
+    }
+
+    /** Serialize foreground transitions before running any policy or asynchronous work. */
+    private fun accept(event: Observation? = null, retry: Boolean = true, refresh: Boolean = false) {
+        if (connection == null) return
+        if (!awake()) return suspendTracking()
+        val surface = inspect(event)
+        val previous = session
+        session = session.reduce(Signal.Observe(surface, event?.time))
+        if (surface == Surface.Ime || surface == Surface.Overlay) return
+        val changed = previous.foregroundEpoch != session.foregroundEpoch
+        if (changed) resetTarget()
+        if (surface == Surface.Unknown) {
+            hide()
+            if (retry) retryInspection()
+            return
+        }
+        retryFrame?.cancel()
+        if (surface == Surface.Essential) {
+            countedTarget = null
+            hide()
+            return
+        }
+        if (changed) {
+            if (countedTarget != session.target) countedTarget = null
+            trace++
+            event?.let { mark("event", it.time); mark("receipt", it.receipt) }
+        }
+        if (rejected && event == null) return
+        if (changed || refresh || rejected) reconcile()
+    }
+
+    private fun retryInspection() {
+        if (retryFrame?.isActive == true) return
+        retryFrame = connection?.launch {
+            awaitFrame()
+            retryFrame = null
+            accept(retry = false, refresh = true)
+        }
+    }
+
+    private fun inspect(event: Observation?): Surface {
+        if (event?.secondary == true || roles == null) return Surface.Unknown
+        return try {
+            val list = windows
+            try {
+                classify(list, event)
+            } finally {
+                if (Build.VERSION.SDK_INT < 33) list.forEach { it.recycle() }
             }
-            val root = rootInActiveWindow
-            if (root == null) {
-                handler.postDelayed(this, 150)
-                return
-            }
-            val clicked = if (forceStopStage == 0) {
-                findForceStopButton(root)?.let(::clickNode) ?: false
-            } else {
-                findConfirmButton(root)?.let(::clickNode) ?: false
-            }
-            if (!clicked) {
-                handler.postDelayed(this, 150)
-                return
-            }
-            if (forceStopStage == 0) {
-                forceStopStage = 1
-                request.deadline = SystemClock.uptimeMillis() + 2_000
-                handler.postDelayed(this, 250)
-            } else {
-                handler.postDelayed({ finishForceStop(request) }, 300)
+        } catch (_: RuntimeException) {
+            Log.w(TAG, "Window identity unavailable")
+            Surface.Unknown
+        }
+    }
+
+    private fun classify(list: List<AccessibilityWindowInfo>, event: Observation?): Surface {
+        val source = list.firstOrNull { it.id == event?.id }
+        val attachedId = if (model != null) overlay.windowId else null
+        val own = list.firstOrNull {
+            it.id == attachedId && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        if (event != null && event.id == attachedId && (source == null || source === own)) {
+            return Surface.Overlay
+        }
+        if (source?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && event?.stateChange == true) {
+            return Surface.Ime
+        }
+        val app = list.singleOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?: return Surface.Unknown
+        if (app.isInPictureInPictureMode || Build.VERSION.SDK_INT >= 30 &&
+            app.displayId != Display.DEFAULT_DISPLAY) return Surface.Unknown
+        if (list.any { it.id != app.id && it !== own &&
+                it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD && (it.isActive || it.isFocused) }) {
+            return Surface.Unknown
+        }
+        // A focusable accessibility overlay can own both focus and active-window status.
+        if (!app.isActive && !app.isFocused && own?.isActive != true && own?.isFocused != true) {
+            return Surface.Unknown
+        }
+        val foreignOverlay = source?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        if (event?.stateChange == true && event.id != app.id && !foreignOverlay) {
+            return if (event.pkg in roles.orEmpty()) Surface.Essential else Surface.Unknown
+        }
+        val pkg = event?.pkg?.takeIf { event.stateChange && event.id == app.id }
+            ?: appPackage(app) ?: return Surface.Unknown
+        return if (pkg in roles.orEmpty()) Surface.Essential else Surface.App(pkg)
+    }
+
+    private fun appPackage(window: AccessibilityWindowInfo): String? {
+        val root = window.root ?: return null
+        return try {
+            root.packageName?.toString()?.takeIf { it.isNotBlank() }
+        } finally {
+            if (Build.VERSION.SDK_INT < 33) root.recycle()
+        }
+    }
+
+    private fun awake() = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive &&
+        !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
+    private fun loadRoles() {
+        rolesJob?.cancel()
+        rolesJob = connection?.launch {
+            while (isActive) {
+                try {
+                    roles = withContext(Dispatchers.IO) { essentialPackages() }
+                    updateStatus()
+                    accept(refresh = true)
+                    break
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: SecurityException) {
+                    Log.w(TAG, "Essential roles unavailable")
+                    roles = null
+                    suspendTracking()
+                    updateStatus()
+                    delay(RETRY_MS)
+                }
             }
         }
     }
-    private val unlockReceiver = object : android.content.BroadcastReceiver() {
-        override fun onReceive(context: android.content.Context, intent: Intent) {
-            if (awake()) evaluateWindow()
+
+    private fun essentialPackages(): Set<String> {
+        val input = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        val keyboard = input?.let { ComponentName.unflattenFromString(it)?.packageName }
+        val dialer = (getSystemService(TELECOM_SERVICE) as? TelecomManager)?.defaultDialerPackage
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val launchers = packageManager.queryIntentActivities(home, 0).map { it.activityInfo.packageName }
+        val current = packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+        val controllers = packageManager.queryIntentActivities(
+            Intent("android.content.pm.action.REQUEST_PERMISSIONS"), PackageManager.MATCH_SYSTEM_ONLY
+        ).map { it.activityInfo.packageName }
+        return systemPackages + packageName + launchers + controllers +
+            listOfNotNull(keyboard, dialer, current?.activityInfo?.packageName)
+    }
+
+    private fun resetTarget() {
+        wake?.cancel()
+        exitTimeout?.cancel()
+        labelJob?.cancel()
+        labelJob = null
+        label = ""
+        retryExit = false
+        opaqueDrawn = false
+    }
+
+    private fun invalidateUsage() {
+        usage.invalidate()
+        sampleSequence++
+    }
+
+    private fun evidence(policy: BudgetPolicy, pkg: String, now: ZonedDateTime, elapsed: Long): BlockingUsage.Evidence {
+        if (!policy.needsUsage(pkg)) return BlockingUsage.Evidence()
+        val targets = setOfNotNull(pkg, policy.categories[pkg])
+        return usage.evidence(now, elapsed, pkg, session.foregroundEpoch) { totals ->
+            targets.any { target ->
+                val cap = policy.limits[target] ?: 0
+                cap > 0 && policy.consumed(target, totals) >= cap * 60_000L
+            }
+        }
+    }
+
+    /** A completion rechecks the newest foreground, never the original request's decision. */
+    private fun requestUsage(pkg: String?) {
+        val scope = connection ?: return
+        val request = usage.begin(ZonedDateTime.now(), SystemClock.elapsedRealtime(), pkg,
+            session.foregroundEpoch) ?: return
+        scope.launch {
+            val totals = withContext(Dispatchers.IO) { scanLock.withLock { snapshot(request) } }
+            if (usage.finish(request, ZonedDateTime.now(), SystemClock.elapsedRealtime(), totals,
+                    hasEvents = totals != null)) sampleSequence++
+            if (session.target != null) accept(refresh = true)
+        }
+    }
+
+    private fun snapshot(request: BlockingUsage.Request): Map<String, Long>? = try {
+        usageStatsHelper.snapshot(request.startMs, request.endMs, zone = request.cutoff.zone)
+            ?.takeIf { it.hasEvents }?.byPackage?.mapValues { it.value.sum() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        Log.w(TAG, "Usage unavailable")
+        null
+    }
+
+    private fun reconcile() {
+        val pkg = session.target ?: return
+        val current = settings ?: return
+        if (session.phase == Phase.Leaving || current != rules.state.value) return
+        val elapsed = SystemClock.elapsedRealtime()
+        val now = ZonedDateTime.now()
+        val policy = current.policy(now.toLocalDate())
+        val sample = evidence(policy, pkg, now, elapsed)
+        val live = if (bankReady) bank.projected() else null
+        val result = policy.resolve(pkg, now, sample.totals, live, sample.unavailable, bankFailed)
+        mark("decision")
+        if (result is BlockDecision.Allow) {
+            session = session.reduce(Signal.Allow)
+            countedTarget = null
+            hide()
+        } else if (!cover(pkg, current, result)) return
+        val wait = policy.nextWake(pkg, now, sample.totals, live, current.ledger.pending.values,
+            preferences.warningMinutes.value, sample.refreshInMs)
+        armWake(elapsed + wait)
+        if (sample.refreshInMs == 0L) requestUsage(pkg)
+        if (result is BlockDecision.Allow) warning(current, policy, result.decision)
+        else lookupLabel(pkg)
+    }
+
+    private fun armWake(deadline: Long) {
+        wake?.cancel()
+        wake = connection?.launch {
+            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            accept(refresh = true)
+        }
+    }
+
+    private fun cover(pkg: String, current: RuleSettings, result: BlockDecision): Boolean {
+        session = session.reduce(Signal.Cover)
+        val explanation = (result as? BlockDecision.Block)?.explanation
+        val next = BlockOverlayModel(session.foregroundEpoch, pkg, explanation, label,
+            current.names, retry = retryExit)
+        if (!render(next)) return false
+        if (safety?.isActive != true) safety = connection?.launch {
+            while (isActive && model != null) {
+                delay(SAFETY_MS)
+                accept()
+            }
+        }
+        return true
+    }
+
+    private fun render(next: BlockOverlayModel): Boolean {
+        val previous = model
+        model = next
+        if (!overlay.showOrUpdate(next, ::requestExit)) {
+            rejected = true
+            session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
+            wake?.cancel()
+            hide()
+            updateStatus()
+            return false
+        }
+        if (next != previous) mark(if (previous == null) "add" else "update")
+        if (rejected) {
+            rejected = false
+            updateStatus()
+        }
+        return true
+    }
+
+    private fun hide() {
+        safety?.cancel()
+        safety = null
+        if (model == null) return
+        model = null
+        retryExit = false
+        opaqueDrawn = false
+        overlay.hide()
+    }
+
+    private fun token() = settings?.let { session.token(it.revision, sampleSequence) }
+
+    private fun current(token: BlockSession.Token) = session.accepts(token, rules.state.value.revision,
+        sampleSequence, awake(), roles != null && token.target !in roles.orEmpty())
+
+    private fun lookupLabel(pkg: String) {
+        if (label.isNotEmpty() || labelJob?.isActive == true) return
+        val token = token() ?: return
+        labelJob = connection?.launch {
+            val name = withContext(Dispatchers.IO) { appLabel(pkg) }
+            labelJob = null
+            if (model == null || session.target != pkg) return@launch
+            if (current(token)) label = name
+            accept(refresh = true)
+        }
+    }
+
+    private fun appLabel(pkg: String): String = try {
+        usageStatsHelper.getAppLabel(pkg).take(200).ifBlank { pkg }
+    } catch (_: SecurityException) {
+        pkg
+    }
+
+    private fun requestExit(exit: BlockExit) {
+        val shown = model ?: return
+        if (session.phase != Phase.Covered || shown.leaving) return
+        accept(refresh = true)
+        if (model?.episode != shown.episode || session.phase != Phase.Covered) return
+        session = session.reduce(Signal.Exit)
+        retryExit = false
+        if (!render(checkNotNull(model).copy(leaving = true, retry = false))) return
+        if (!navigate(exit)) return restoreExit()
+        exitTimeout = connection?.launch {
+            delay(SAFETY_MS)
+            restoreExit()
+        }
+    }
+
+    private fun navigate(exit: BlockExit): Boolean = try {
+        when (exit) {
+            BlockExit.Home -> performGlobalAction(GLOBAL_ACTION_HOME)
+            BlockExit.Focus -> {
+                startActivity(Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("shortcut", "focus"))
+                true
+            }
+        }
+    } catch (_: RuntimeException) {
+        Log.w(TAG, "Requested exit unavailable")
+        false
+    }
+
+    private fun restoreExit() {
+        if (session.phase != Phase.Leaving) return
+        session = session.reduce(Signal.ExitFailed)
+        retryExit = true
+        accept(refresh = true)
+    }
+
+    private fun mark(stage: String, time: Long = SystemClock.uptimeMillis()) {
+        if (debug) Log.d(TAG, "${session.connection}:$trace $stage $time")
+    }
+
+    private fun onFirstDraw(drawn: BlockOverlayModel) {
+        if (drawn != model || drawn.episode != session.foregroundEpoch || !awake()) return
+        if (!opaqueDrawn) {
+            opaqueDrawn = true
+            mark("opaque")
+        }
+        if (drawn.explanation == null) return
+        mark("reason")
+        if (countedTarget == drawn.target) return
+        countedTarget = drawn.target
+        val key = LocalDate.now().toString()
+        connection?.launch(Dispatchers.IO) {
+            historyLock.withLock {
+                history.edit().putInt(key, history.getInt(key, 0) + 1).apply()
+            }
+        }
+    }
+
+    private fun warning(current: RuleSettings, policy: BudgetPolicy, decision: BudgetPolicy.Decision) {
+        val remaining = decision.remainingMs ?: return
+        val budget = decision.target ?: return
+        val cap = policy.limits.getValue(budget)
+        val minutes = preferences.warningMinutes.value.lastOrNull {
+            it < cap && remaining <= it * 60_000L
+        } ?: return
+        val token = token() ?: return
+        val day = LocalDate.now().toEpochDay()
+        connection?.launch {
+            val name = current.names[budget] ?: withContext(Dispatchers.IO) { appLabel(token.target) }
+            if (!current(token) || session.phase != Phase.Tracking || minutes !in preferences.warningMinutes.value) {
+                return@launch
+            }
+            withContext(Dispatchers.IO) {
+                historyLock.withLock { warn(budget, name, minutes, day) }
+            }
+        }
+    }
+
+    private fun warn(target: String, label: String, minutes: Int, day: Long) {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val key = "warning:$target:$minutes"
+        if (day != LocalDate.now().toEpochDay() || history.getLong(key, -1) == day ||
+            !manager.areNotificationsEnabled()) return
+        val channel = "budget_warnings"
+        manager.createNotificationChannel(NotificationChannel(channel, "Time remaining",
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val notice = NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(label).setContentText("$minutes min left today").setAutoCancel(true).build()
+        try {
+            manager.notify(target, minutes, notice)
+            history.edit().putLong(key, day).apply()
+        } catch (_: SecurityException) {
+            Log.w(TAG, "Warning permission denied")
         }
     }
 
@@ -110,346 +490,141 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         disconnect()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         connection = scope
-        androidx.core.content.ContextCompat.registerReceiver(this, unlockReceiver,
-            android.content.IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_SCREEN_ON) },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        session = BlockSession(++connections)
+        usage = BlockingUsage()
+        registerObservers()
+        scope.launch { rules.state.collect { if (settings != null) applyRules(it) } }
+        scope.launch { bank.state.collect { if (bankReady) accept(refresh = true) } }
+        scope.launch { preferences.warningMinutes.collect { if (settings != null) accept(refresh = true) } }
+        loadRoles()
+        scope.launch { awaitBank() }
+        scheduleRefresh(0L)
+    }
+
+    private suspend fun awaitBank() {
+        try {
+            withContext(Dispatchers.IO) { bank.projectedWhenReady() }
+            bankReady = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            bankFailed = true
+            Log.w(TAG, "Relax balance unavailable")
+        }
+        if (settings != null) accept(refresh = true)
+    }
+
+    private fun scheduleRefresh(wait: Long) {
+        ruleWake?.cancel()
+        ruleWake = connection?.launch {
+            if (wait > 0) delay(wait)
+            try {
+                rules.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Log.e(TAG, "Cannot refresh blocking rules")
+                rulesReady = false
+                updateStatus()
+                scheduleRefresh(RETRY_MS)
+                return@launch
+            }
+            rulesReady = true
+            applyRules(rules.state.value)
+        }
+    }
+
+    private fun applyRules(next: RuleSettings) {
+        val changed = settings != next
+        settings = next
+        if (changed) invalidateUsage()
+        updateStatus()
+        accept(refresh = true)
+        if (changed && next.policy().limits.values.any { it > 0 } &&
+            session.target?.let { next.policy().needsUsage(it) } != true) requestUsage(null)
+        val due = next.ledger.pending.values.map { it.dueMs } + listOfNotNull(next.focus?.untilMs)
+        ruleWake?.cancel()
+        if (!rulesReady) scheduleRefresh(RETRY_MS)
+        else due.minOrNull()?.let { scheduleRefresh((it - System.currentTimeMillis()).coerceAtLeast(1L)) }
+    }
+
+    private fun updateStatus() {
+        val ready = connection != null && roles != null && rulesReady && !rejected
+        if (connected.value == ready) return
+        connected.value = ready
+        if (!ready) {
+            stopService(Intent(this, BlockingForegroundService::class.java))
+            return
+        }
         try {
             BlockingForegroundService.start(applicationContext)
-        } catch (error: IllegalStateException) {
-            Log.w(TAG, "Foreground service start rejected", error)
-        } catch (error: SecurityException) {
-            Log.w(TAG, "Foreground service start denied", error)
+        } catch (_: IllegalStateException) {
+            Log.w(TAG, "Foreground service start rejected")
+        } catch (_: SecurityException) {
+            Log.w(TAG, "Foreground service start denied")
         }
-        scope.launch {
-            while (isActive) {
-                try {
-                    rules.refresh()
-                    connected.value = true
-                    rules.state.collectLatest { settings ->
-                        evaluateWindow()
-                        val due = settings.ledger.pending.values.map { it.dueMs } +
-                            listOfNotNull(settings.focus?.untilMs)
-                        due.minOrNull()?.let {
-                            delay((it - System.currentTimeMillis()).coerceAtLeast(1L))
-                            rules.refresh()
-                        }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Log.e(TAG, "Cannot load blocking rules", error)
-                    connected.value = false
-                    delay(10_000)
-                }
-            }
-        }
-        scope.launch { bank.state.collectLatest { evaluateWindow() } }
-        scope.launch { preferences.warningMinutes.collectLatest { evaluateWindow() } }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        if (event.eventTime < lastWindowTime) return
-        lastWindowTime = event.eventTime
-        val target = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
-        if (target == "com.android.systemui" || target == "android") {
-            if (awake()) evaluateWindow()
-            return
+    private val accessObserver = AppOpsManager.OnOpChangedListener { _, _ ->
+        connection?.launch {
+            invalidateUsage()
+            accept(refresh = true)
         }
-        if (target == observedPackage && decision?.isActive == true) return
-        observedPackage = target
-        evaluateWindow()
     }
 
-    private fun essential(target: String): Boolean {
-        if (target == packageName || target in systemPackages) return true
-        val input = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        if (input?.let { ComponentName.unflattenFromString(it)?.packageName } == target) return true
-        val telecom = getSystemService(TELECOM_SERVICE) as? TelecomManager
-        return target == telecom?.defaultDialerPackage || usageStatsHelper.isHomePackage(target)
-    }
-
-    private fun evaluateWindow() {
-        if (forceStop != null) return
-        decision?.cancel()
-        val scope = connection ?: return
-        val target = observedPackage ?: return
-        val settings = rules.state.value
-        val policy = settings.policy()
-        val targets = setOfNotNull(target, policy.categories[target])
-        val timed = targets.any { it in policy.limits }
-        val scheduled = policy.schedules.any { it.target in targets }
-        val relax = policy.requiresRelax(target)
-        if (!timed && !scheduled && !relax && policy.focus?.targets?.any { it in targets } != true) return
-        if (essential(target)) return
-        decision = scope.launch {
-            while (isActive && observedPackage == target && settings == rules.state.value) {
-                if (!awake()) {
-                    return@launch
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (connection == null) return
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> suspendTracking()
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+                    invalidateUsage()
+                    accept(refresh = true)
+                    loadRoles()
                 }
-                val now = ZonedDateTime.now()
-                val current = settings.policy(now.toLocalDate())
-                val preliminary = current.evaluate(target, now, null)
-                val usage = if (preliminary.reason == "Usage access unavailable") usageToday(now) else null
-                val base = if (usage != null) current.evaluate(target, now, usage) else preliminary
-                val live = bank.projected()
-                val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
-                val result = current.gateRelax(target, base, available)
-                if (result.blocked) {
-                    redirect(target, settings, usage, now.toLocalDate())
-                    return@launch
+                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_DATE_CHANGED -> {
+                    invalidateUsage()
+                    accept(refresh = true)
+                    scheduleRefresh(0L)
                 }
-                val remaining = result.remainingMs
-                if (remaining == null && !scheduled && !relax) return@launch
-                val boundary = now.withSecond(0).withNano(0).plusMinutes(1).toInstant().toEpochMilli()
-                var deadline = boundary
-                if (remaining != null) {
-                    val budget = result.target ?: return@launch
-                    val cap = current.limits.getValue(budget)
-                    val thresholds = preferences.warningMinutes.value.filter { it < cap }
-                    thresholds.lastOrNull { remaining <= it * 60_000L }?.let {
-                        warn(budget, settings.names[budget] ?: usageStatsHelper.getAppLabel(target), it)
-                    }
-                    val next = thresholds.firstOrNull { it * 60_000L < remaining } ?: 0
-                    deadline = minOf(deadline, now.toInstant().toEpochMilli() + remaining - next * 60_000L)
-                }
-                if (relax && available) {
-                    deadline = minOf(deadline, now.toInstant().toEpochMilli() + live.balanceMs)
-                }
-                if (remaining != null) deadline = minOf(deadline, now.toInstant().toEpochMilli() + 15_000L)
-                delay((deadline - System.currentTimeMillis()).coerceAtLeast(250L))
+                else -> loadRoles()
             }
         }
     }
 
-    private fun awake() = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive &&
-        !(getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
-
-    private suspend fun usageToday(now: ZonedDateTime): Map<String, Long>? =
-        withContext(Dispatchers.IO) {
-            // Android's synchronous event query cannot be cancelled mid-scan.
-            scanLock.withLock {
-                try {
-                    val start = now.toLocalDate().atStartOfDay(now.zone).toInstant().toEpochMilli()
-                    usageStatsHelper.snapshot(start, now.toInstant().toEpochMilli(), zone = now.zone)
-                        ?.takeIf { it.hasEvents }?.byPackage?.mapValues { it.value.sum() }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Log.w(TAG, "Usage unavailable; enforcing timed restriction", error)
-                    null
-                }
-            }
-        }
-
-    private suspend fun redirect(target: String, settings: RuleSettings, usage: Map<String, Long>?, usageDate: LocalDate) {
-        repeat(3) { attempt ->
-            if (attempt > 0) delay(200)
-            if (!awake() || target != observedPackage || settings != rules.state.value || essential(target)) return
-            val live = bank.projected()
-            val available = live.running && live.mode == BankMode.Relax && live.balanceMs > 0
-            val now = ZonedDateTime.now()
-            val policy = settings.policy(now.toLocalDate())
-            val currentUsage = usage.takeIf { usageDate == now.toLocalDate() }
-            val result = policy.gateRelax(target, policy.evaluate(target, now, currentUsage), available)
-            if (!result.blocked) return
-            if (performGlobalAction(GLOBAL_ACTION_HOME)) {
-                observedPackage = null
-                val key = LocalDate.now().toString()
-                history.edit().putInt(key, history.getInt(key, 0) + 1).apply()
-                val label = try {
-                    usageStatsHelper.getAppLabel(target).takeIf { it.isNotBlank() } ?: target
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Log.w(TAG, "App label unavailable", error)
-                    target
-                }.take(200)
-                val explanation = policy.explain(target, now, currentUsage, available)
-                val reasons = listOfNotNull(explanation.primary) + explanation.secondary.take(12)
-                fun name(reason: BlockReason): String {
-                    val targetName = reason.target?.let {
-                        settings.names[it] ?: if (it == target) label else it
-                    }.orEmpty()
-                    return listOf(reason.kind, reason.detail,
-                        targetName).filter { it.isNotBlank() }.joinToString(" · ").take(200)
-                }
-                val notice = Intent(this, BlockedActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    .putExtra("label", label)
-                    .putExtra("target", target)
-                    .putExtra("reason", explanation.primary?.kind ?: result.reason)
-                    .putExtra("rule", explanation.primary?.let(::name) ?: result.reason)
-                    .putExtra("until", explanation.primary?.untilMs ?: 0L)
-                    .putStringArrayListExtra("secondary", ArrayList(reasons.drop(1).map {
-                        ("${name(it)} · ${it.state.name.lowercase()}" +
-                            (it.untilMs?.let { end ->
-                                " · ends " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(end))
-                            } ?: "")).take(200)
-                    }))
-                closeBlockedApp(target, notice)
-                return
-            }
-        }
-        Log.w(TAG, "HOME action rejected after retries")
+    private fun registerObservers() {
+        ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_INPUT_METHOD_CHANGED)
+            addAction(TelecomManager.ACTION_DEFAULT_DIALER_CHANGED)
+            addAction("android.intent.action.ACTION_PREFERRED_ACTIVITY_CHANGED")
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ops.startWatchingMode(AppOpsManager.OPSTR_GET_USAGE_STATS, packageName, accessObserver)
     }
 
-    private fun closeBlockedApp(packageName: String, notice: Intent) {
-        val manager = getSystemService(ActivityManager::class.java)
-        fun kill() {
-            try {
-                manager?.killBackgroundProcesses(packageName)
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not close blocked app", error)
-            }
-        }
-        // HOME is asynchronous; retry after the blocked task is actually backgrounded.
-        // Android 14+ restricts this to Scaevo's own processes, so fall back to a real force stop.
-        kill()
-        handler.postDelayed({ kill() }, 500)
-        handler.postDelayed({ kill() }, 1_500)
-        val scope = connection
-        if (scope == null) {
-            beginForceStop(packageName, notice)
-            return
-        }
-        scope.launch(Dispatchers.IO) {
-            val rooted = rootForceStop(packageName)
-            withContext(Dispatchers.Main) {
-                if (connection == null) return@withContext
-                if (rooted) showNotice(notice) else beginForceStop(packageName, notice)
-            }
-        }
-    }
-
-    private fun rootForceStop(packageName: String): Boolean {
-        if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) return false
-        return try {
-            val process = ProcessBuilder("su", "-c", "am force-stop $packageName")
-                .redirectErrorStream(true).start()
-            val finished = process.waitFor(2, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroy()
-                false
-            } else process.exitValue() == 0
-        } catch (cancelled: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        } catch (error: Exception) {
-            false
-        }
-    }
-
-    private fun beginForceStop(packageName: String, notice: Intent) {
-        handler.removeCallbacks(forceStopPoll)
-        val request = ForceStopRequest(packageName, notice, SystemClock.uptimeMillis() + 5_000)
-        forceStop = request
-        forceStopStage = 0
-        try {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", packageName, null))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(intent)
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not open app info", error)
-            finishForceStop(request)
-            return
-        }
-        handler.postDelayed(forceStopPoll, 250)
-    }
-
-    private fun finishForceStop(request: ForceStopRequest) {
-        if (forceStop !== request) return
-        handler.removeCallbacks(forceStopPoll)
-        forceStop = null
-        forceStopStage = 0
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        observedPackage = null
-        showNotice(request.notice)
-    }
-
-    private fun showNotice(notice: Intent) {
-        try {
-            startActivity(notice)
-        } catch (error: Exception) {
-            Log.w(TAG, "Block notice unavailable", error)
-        }
-    }
-
-    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
-        var current: AccessibilityNodeInfo? = node
-        repeat(4) {
-            val candidate = current ?: return false
-            if (candidate.isClickable && candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            current = candidate.parent
-        }
-        return false
-    }
-
-    private fun findNode(node: AccessibilityNodeInfo,
-                         predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-        if (predicate(node)) return node
-        for (index in 0 until node.childCount) {
-            val child = node.getChild(index) ?: continue
-            findNode(child, predicate)?.let { return it }
-        }
-        return null
-    }
-
-    private fun findForceStopButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val ids = listOf(
-            "com.android.settings:id/force_stop_button",
-            "com.android.settings:id/force_stop",
-            "com.samsung.android.settings:id/force_stop_button",
-            "com.miui.securitycenter:id/force_stop_button"
-        )
-        for (id in ids) {
-            root.findAccessibilityNodeInfosByViewId(id)
-                ?.firstOrNull { it.isEnabled && it.isVisibleToUser }?.let { return it }
-        }
-        return findNode(root) { node ->
-            if (!node.isEnabled || !node.isVisibleToUser) return@findNode false
-            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-            text == "force stop" || text == "force close" || text == "stop" ||
-                text == "强行停止" || text == "强制停止"
-        }
-    }
-
-    private fun findConfirmButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val ids = listOf("android:id/button1", "com.android.settings:id/button1")
-        for (id in ids) {
-            root.findAccessibilityNodeInfosByViewId(id)
-                ?.firstOrNull { it.isEnabled && it.isVisibleToUser }?.let { return it }
-        }
-        return findNode(root) { node ->
-            if (!node.isEnabled || !node.isVisibleToUser) return@findNode false
-            if (node.viewIdResourceName.orEmpty().contains("force_stop")) return@findNode false
-            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-            text == "ok" || text == "yes" || text == "confirm" || text == "force stop" ||
-                text == "确定" || text == "强制停止" || text == "强行停止"
-        }
-    }
-
-    private fun warn(target: String, label: String, minutes: Int) {
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        val key = "warning:$target:$minutes"
-        val day = LocalDate.now().toEpochDay()
-        if (history.getLong(key, -1) == day || !manager.areNotificationsEnabled()) return
-        val channel = "budget_warnings"
-        manager.createNotificationChannel(NotificationChannel(channel, "Time remaining", NotificationManager.IMPORTANCE_DEFAULT))
-        val notice = NotificationCompat.Builder(this, channel).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(label).setContentText("$minutes min left today").setAutoCancel(true).build()
-        try {
-            manager.notify(target, minutes, notice)
-            history.edit().putLong(key, day).apply()
-        } catch (error: SecurityException) {
-            Log.w(TAG, "Warning permission denied", error)
-        }
+    private fun suspendTracking() {
+        retryFrame?.cancel()
+        session = session.reduce(Signal.Lock)
+        resetTarget()
+        invalidateUsage()
+        hide()
     }
 
     override fun onInterrupt() {
-        decision?.cancel()
-        observedPackage = null
+        if (connection == null) return
+        suspendTracking()
+        retryInspection()
     }
 
     override fun onUnbind(intent: Intent): Boolean {
@@ -463,25 +638,38 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun disconnect() {
-        if (connection != null) unregisterReceiver(unlockReceiver)
-        connection?.cancel()
+        val scope = connection ?: return
         connection = null
-        decision = null
-        handler.removeCallbacksAndMessages(null)
-        forceStop = null
-        forceStopStage = 0
-        observedPackage = null
-        connected.value = false
-        stopService(Intent(this, BlockingForegroundService::class.java))
+        scope.cancel()
+        suspendTracking()
+        session = session.reduce(Signal.Disconnect)
+        settings = null
+        roles = null
+        rulesReady = false
+        bankReady = false
+        bankFailed = false
+        rejected = false
+        updateStatus()
+        unregisterReceiver(receiver)
+        ops.stopWatchingMode(accessObserver)
     }
 
     companion object {
         val connected = MutableStateFlow(false)
         private const val TAG = "ScaevoBlocking"
+        private const val SAFETY_MS = 1_000L
+        private const val RETRY_MS = 10_000L
+        private val scanLock = Mutex()
+        private val historyLock = Mutex()
+        private var connections = 0L
+        private var countedTarget: String? = null
         val systemPackages = setOf("android", "com.android.systemui", "com.android.settings",
             "com.android.phone", "com.android.server.telecom", "com.android.emergency",
             "com.android.permissioncontroller", "com.google.android.permissioncontroller",
-            "com.samsung.android.dialer", "com.android.dialer", "com.google.android.dialer")
+            "com.samsung.android.dialer", "com.android.dialer", "com.google.android.dialer",
+            "com.android.incallui", "com.samsung.android.incallui", "com.samsung.android.app.telephonyui",
+            "com.android.packageinstaller", "com.google.android.packageinstaller",
+            "com.sec.android.app.launcher", "com.android.launcher3", "com.google.android.apps.nexuslauncher")
     }
 
     @EntryPoint

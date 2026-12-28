@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Scaevo</string>
-    <string name="accessibility_service_description">Scaevo uses Accessibility Service to detect and block specified apps by redirecting to the home screen when a blocked app is opened.</string>
+    <string name="accessibility_service_description">Accessibility lets Scaevo access window content. Scaevo uses this access only to identify the active app and window, without reading screen text. After detecting a restricted app, Scaevo covers it. You can choose Home or Focus.</string>
     <string name="widget_description">Today\'s screen time, top apps and shortcuts to Focus and Budgets.</string>
     <string name="widget_loading">Loading…</string>
     <string name="widget_check_access">Check access</string>
