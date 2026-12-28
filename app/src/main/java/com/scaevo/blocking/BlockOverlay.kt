@@ -10,20 +10,25 @@ import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
-import android.view.accessibility.AccessibilityRecord
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.toArgb
@@ -33,6 +38,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +51,8 @@ import com.scaevo.data.settings.isDark
 import com.scaevo.ui.theme.AppTheme
 import com.scaevo.ui.theme.oceanScheme
 import java.util.Date
+
+internal const val OVERLAY_WINDOW_TITLE = "Scaevo restriction"
 
 internal enum class BlockExit { Home, Focus }
 
@@ -71,19 +80,9 @@ internal class BlockOverlay(
     private val attachment = CoverAttachment<OverlayRoot>()
     private val root get() = attachment.current
 
-    /** Read only our attached view's window ID from a local, undispatched record. */
-    @Suppress("DEPRECATION")
-    val windowId: Int?
-        get() {
-            val view = root?.takeIf { it.isAttachedToWindow } ?: return null
-            val record = if (Build.VERSION.SDK_INT >= 33) AccessibilityRecord() else AccessibilityRecord.obtain()
-            return try {
-                record.setSource(view, View.NO_ID)
-                record.windowId.takeIf { it >= 0 }
-            } finally {
-                if (Build.VERSION.SDK_INT < 33) record.recycle()
-            }
-        }
+    /** True from addView until the overlay is removed or detached by the window manager. */
+    val attached: Boolean
+        get() = root != null
 
     /** Return false on window rejection so the service can report lost protection. */
     fun showOrUpdate(model: BlockOverlayModel, onExit: (BlockExit) -> Unit): Boolean {
@@ -130,10 +129,18 @@ internal class BlockOverlay(
         MATCH_PARENT, MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         0, PixelFormat.OPAQUE
     ).apply {
+        title = OVERLAY_WINDOW_TITLE
         windowAnimations = 0
+        if (Build.VERSION.SDK_INT >= 30) {
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         if (pane != null) {
             check(Build.VERSION.SDK_INT >= 30)
-            setFitInsetsTypes(0)
             gravity = Gravity.TOP or Gravity.LEFT
             x = pane.left
             y = pane.top
@@ -142,6 +149,8 @@ internal class BlockOverlay(
             flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        } else {
+            flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         }
     }
 
@@ -251,41 +260,122 @@ private class OverlayRoot(
 @Composable
 private fun BlockNotice(model: BlockOverlayModel, modifier: Modifier, onExit: (BlockExit) -> Unit) {
     val context = LocalContext.current
-    Surface(modifier, color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(if (model.explanation == null) "Checking restriction" else "App restricted",
-                Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
-            Text(model.displayName, style = MaterialTheme.typography.bodyLarge)
-            model.explanation?.primary?.let { reason ->
-                Text(reasonName(reason, model), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = MaterialTheme.typography.titleLarge)
-                reason.untilMs?.let { Text("This rule ends ${formatEnd(context, it)}") }
+    val scheme = MaterialTheme.colorScheme
+    val checking = model.explanation == null
+    Surface(modifier, color = scheme.background, contentColor = scheme.onBackground) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(10.dp).background(scheme.primary, RoundedCornerShape(50)))
+                    Text(if (checking) "Checking restriction" else "App restricted",
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurfaceVariant)
+                }
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = scheme.surfaceVariant,
+                    contentColor = scheme.onSurface,
+                    border = BorderStroke(1.dp, scheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(model.displayName,
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        if (checking) {
+                            Text("Working out which rule applies…", style = MaterialTheme.typography.bodyLarge,
+                                color = scheme.onSurfaceVariant)
+                        } else {
+                            val primary = model.explanation?.primary
+                            Text(primary?.let { reasonName(it, model) } ?: "Restricted by an active rule",
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.titleLarge, color = scheme.primary)
+                            primary?.untilMs?.let {
+                                Text("This rule ends ${formatEnd(context, it)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = scheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                val secondary = model.explanation?.secondary.orEmpty().take(12)
+                if (secondary.isNotEmpty()) {
+                    Text("Other rules", style = MaterialTheme.typography.titleMedium,
+                        color = scheme.onSurfaceVariant)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = scheme.surfaceVariant,
+                        contentColor = scheme.onSurface,
+                        border = BorderStroke(1.dp, scheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            secondary.forEachIndexed { index, reason ->
+                                if (index > 0) HorizontalDivider(color = scheme.outlineVariant)
+                                val end = reason.untilMs?.let { " · ends ${formatEnd(context, it)}" }.orEmpty()
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(reasonName(reason, model), style = MaterialTheme.typography.bodyMedium)
+                                    Text("${reason.state.name.lowercase()}$end",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Time may still count and media may continue.",
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
-            Text("Time may still count and media may continue.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            ExitControls(model, onExit)
-            model.explanation?.secondary?.take(12)?.forEach { reason ->
-                val end = reason.untilMs?.let { " · ends ${formatEnd(context, it)}" }.orEmpty()
-                Text("${reasonName(reason, model)} · ${reason.state.name.lowercase()}$end",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider(color = scheme.outlineVariant)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ExitControls(model, onExit)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExitControls(model: BlockOverlayModel, onExit: (BlockExit) -> Unit) {
     if (model.retry) {
-        Text("Couldn’t leave the app. Try again.", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Text("Couldn’t leave the app. Try again.",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val size = Modifier.heightIn(min = 48.dp)
-        Button({ onExit(BlockExit.Home) }, size, enabled = !model.leaving) { Text("Home") }
-        OutlinedButton({ onExit(BlockExit.Focus) }, size, enabled = !model.leaving) { Text("Focus") }
+    val shape = RoundedCornerShape(18.dp)
+    val size = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+    Button(
+        onClick = { onExit(BlockExit.Home) },
+        modifier = size,
+        enabled = !model.leaving,
+        shape = shape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        )
+    ) {
+        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Go to Home", style = MaterialTheme.typography.titleMedium)
+    }
+    OutlinedButton(
+        onClick = { onExit(BlockExit.Focus) },
+        modifier = size,
+        enabled = !model.leaving,
+        shape = shape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Open Focus", style = MaterialTheme.typography.titleMedium)
     }
 }
 

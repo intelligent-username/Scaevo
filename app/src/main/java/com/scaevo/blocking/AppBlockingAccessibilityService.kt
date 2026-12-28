@@ -176,21 +176,24 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun classify(list: List<AccessibilityWindowInfo>, event: Observation?): Surface {
-        val attachedId = if (model != null) overlay.windowId else null
         val primary = list.filter {
             Build.VERSION.SDK_INT < 30 || it.displayId == Display.DEFAULT_DISPLAY
-        }.map { identity(it, attachedId) }
-        val state = event?.takeIf { it.stateChange }
+        }.map { identity(it) }
+        // Our own package emits events for the overlay window itself. Never use those
+        // event hints: a stale window list would classify the overlay as essential and
+        // tear the cover down in a loop. Resolve our own package from the window list only.
+        val state = event?.takeIf { it.stateChange && !it.pkg.isNullOrBlank() && it.pkg != packageName }
+        val keep = session.target?.takeIf { overlay.attached }
         return resolveSurface(primary, roles.orEmpty(), safeArea(),
-            state?.id?.takeIf { it >= 0 }, state?.pkg)
+            state?.id?.takeIf { it >= 0 }, state?.pkg, keep)
     }
 
-    private fun identity(window: AccessibilityWindowInfo, attachedId: Int?): WindowIdentity {
+    private fun identity(window: AccessibilityWindowInfo): WindowIdentity {
         val kind = when (window.type) {
             AccessibilityWindowInfo.TYPE_APPLICATION -> WindowKind.App
             AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowKind.Ime
-            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ->
-                if (window.id == attachedId) WindowKind.Own else WindowKind.System
+            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY,
+            AccessibilityWindowInfo.TYPE_MAGNIFICATION_OVERLAY -> WindowKind.Own
             else -> WindowKind.System
         }
         val region = Region()

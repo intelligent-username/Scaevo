@@ -399,28 +399,37 @@ private fun ActiveOnlyFilter(checked: Boolean, count: Int, onToggle: () -> Unit)
             stateDescription = if (checked) "On" else "Off"
             customActions = listOf(CustomAccessibilityAction("What does this do?") { tip = true; true })
         }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(26.dp)) {
+        Canvas(Modifier.size(24.dp)) {
             val w = size.width
             val h = size.height
-            val funnel = Path().apply {
-                moveTo(w * .10f, h * .20f)
-                lineTo(w * .90f, h * .20f)
-                cubicTo(w * .90f, h * .31f, w * .71f, h * .47f, w * .60f, h * .55f)
-                lineTo(w * .60f, h * .68f)
-                lineTo(w * .40f, h * .68f)
-                lineTo(w * .40f, h * .55f)
-                cubicTo(w * .29f, h * .47f, w * .10f, h * .31f, w * .10f, h * .20f)
+            fun tier(top: Float, bottom: Float, topLeft: Float, topRight: Float,
+                     bottomLeft: Float, bottomRight: Float) = Path().apply {
+                moveTo(w * topLeft, h * top)
+                lineTo(w * topRight, h * top)
+                lineTo(w * bottomRight, h * bottom)
+                lineTo(w * bottomLeft, h * bottom)
                 close()
             }
+            val tiers = listOf(
+                tier(.12f, .30f, .08f, .92f, .26f, .74f),
+                tier(.40f, .54f, .30f, .70f, .38f, .62f),
+                tier(.64f, .78f, .41f, .59f, .43f, .57f)
+            )
+            val stroke = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round)
             if (checked) {
-                drawPath(funnel, ink)
-                drawCircle(ink, radius = 2.1.dp.toPx(), center = Offset(w * .5f, h * .87f))
+                tiers.forEach { drawPath(it, ink) }
+                val drop = Path().apply {
+                    moveTo(w * .5f, h * .84f)
+                    cubicTo(w * .56f, h * .89f, w * .55f, h * .94f, w * .5f, h * .94f)
+                    cubicTo(w * .45f, h * .94f, w * .44f, h * .89f, w * .5f, h * .84f)
+                    close()
+                }
+                drawPath(drop, ink)
             } else {
-                drawPath(funnel, ink, style = Stroke(
-                    width = 1.8.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round))
+                tiers.forEach { drawPath(it, ink, style = stroke) }
             }
         }
-        Text(count.toString(), Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp),
+        Text(count.toString(), Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 4.dp),
             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = ink)
         if (tip) Popup(
             popupPositionProvider = remember(density) { FilterTipPosition(density) },

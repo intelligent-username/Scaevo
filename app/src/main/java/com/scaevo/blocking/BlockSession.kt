@@ -70,31 +70,46 @@ internal class CoverAttachment<T : Any> {
     }
 }
 
-/** Only disjoint, rectangular panes with a live focus owner can take a scoped cover. */
+/**
+ * Only disjoint, rectangular panes with a live focus owner can take a scoped cover.
+ * Own accessibility overlays are neutral: they never name a surface, hide a cover or
+ * block a pane. `keep` is the target already covered by our attached overlay.
+ */
 internal fun resolveSurface(
     windows: List<WindowIdentity>, essential: Set<String>, area: Pane?,
-    eventId: Int? = null, eventOwner: String? = null
+    eventId: Int? = null, eventOwner: String? = null, keep: String? = null
 ): Surface {
     val source = windows.singleOrNull { it.id == eventId }
-    val apps = windows.filter { it.kind == WindowKind.App }
+    val apps = windows.filter {
+        it.kind == WindowKind.App && !it.pip && !it.owner.isNullOrBlank()
+    }
     if (windows.any { it.foreground && (it.kind == WindowKind.System ||
             it.kind == WindowKind.App && it.owner in essential) }) return Surface.Essential
     if (source?.kind == WindowKind.Own) return Surface.Overlay
-    if (source?.kind == WindowKind.Ime) return Surface.Ime
+    if (source?.kind == WindowKind.Ime ||
+        source == null && windows.any { it.kind == WindowKind.Ime && it.foreground }) return Surface.Ime
     if (eventOwner in essential) return Surface.Essential
-    if (apps.isEmpty() || apps.any { it.pip || it.owner.isNullOrBlank() }) return Surface.Unknown
-    val owners = apps.filter { it.foreground }.map { it.owner }.distinct()
+    if (apps.isEmpty()) return Surface.Unknown
     val ownFocus = windows.any { it.kind == WindowKind.Own && it.foreground }
-    val owner = owners.singleOrNull() ?: apps.map { it.owner }.distinct().singleOrNull()
-        ?.takeIf { owners.isEmpty() && ownFocus } ?: return Surface.Unknown
+    val allOwners = apps.map { it.owner }.distinct()
+    val foregroundOwners = apps.filter { it.foreground }.map { it.owner }.distinct()
+    val owner = when {
+        foregroundOwners.size == 1 -> foregroundOwners.single()
+        foregroundOwners.size > 1 -> apps.filter { it.focused }.map { it.owner }.distinct()
+            .singleOrNull() ?: keep?.takeIf { it in foregroundOwners }
+        ownFocus -> allOwners.singleOrNull() ?: keep?.takeIf { it in allOwners }
+        else -> null
+    } ?: return Surface.Unknown
     if (owner in essential) return Surface.Essential
-    if (eventId != null && (source?.kind != WindowKind.App || source.owner != owner) ||
-        eventOwner != null && eventOwner != owner) return Surface.Unknown
-    return resolvePane(windows, apps, owner, area)
+    val mismatch = eventId != null && (source?.kind != WindowKind.App || source.owner != owner) ||
+        eventOwner != null && eventOwner != owner
+    // A stale or self-caused event must never tear down a cover that is already attached.
+    if (mismatch && keep == null) return Surface.Unknown
+    return resolvePane(apps, owner, area, ownFocus)
 }
 
 private fun resolvePane(
-    windows: List<WindowIdentity>, apps: List<WindowIdentity>, owner: String, area: Pane?
+    apps: List<WindowIdentity>, owner: String, area: Pane?, ownFocus: Boolean
 ): Surface {
     val owned = apps.filter { it.owner == owner }
     if (area == null) return if (owned.size == apps.size) Surface.App(owner) else Surface.Unknown
@@ -102,12 +117,12 @@ private fun resolvePane(
     val pane = panes.firstOrNull { candidate -> panes.all { candidate.intersect(it) == it } }
         ?: return Surface.Unknown
     if (owned.none { it.rectangular && it.bounds?.intersect(area) == pane }) return Surface.Unknown
-    if (windows.any {
-            (it.kind == WindowKind.System || it.kind == WindowKind.App && it.owner != owner) &&
-                (it.bounds == null || it.bounds.intersect(pane) != null)
+    val topOwned = apps.indexOfFirst { it.owner == owner }
+    if (topOwned > 0 && apps.take(topOwned).any {
+            it.bounds == null || it.bounds.intersect(pane) != null
         }) return Surface.Unknown
-    if (owned.size == apps.size && pane == area) return Surface.App(owner)
-    if (owned.none { it.focused }) return Surface.Unknown
+    if (pane == area) return Surface.App(owner)
+    if (!ownFocus && owned.none { it.focused }) return Surface.Unknown
     return Surface.App(owner, pane)
 }
 

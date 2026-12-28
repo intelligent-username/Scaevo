@@ -79,10 +79,61 @@ private fun invalidations(first: BlockSession) {
     check(rebound.target == "A" && !rebound.accepts(old, 1, 1, true, true))
 }
 
+private fun surfaceChecks() {
+    val full = Pane(0, 0, 100, 200)
+    val bars = setOf("com.android.systemui", "com.android.launcher3", "com.scaevo")
+    val app = WindowIdentity(1, WindowKind.App, "com.app", bounds = full)
+    val own = WindowIdentity(2, WindowKind.Own, active = false, focused = true, bounds = full)
+
+    // Our own focused overlay keeps the app underneath as the surface.
+    check(resolveSurface(listOf(own, app), bars, full) == Surface.App("com.app"))
+    // System bars outside the safe area never poison a pane.
+    val area = Pane(0, 20, 100, 180)
+    val status = WindowIdentity(3, WindowKind.System, bounds = Pane(0, 0, 100, 20))
+    val appFull = app.copy(focused = true)
+    check(resolveSurface(listOf(status, appFull), bars, area) == Surface.App("com.app"))
+    // System bars may not overlap the app pane even when the app window is full screen.
+    check(resolveSurface(listOf(appFull), bars, area) == Surface.App("com.app"))
+    // An unowned splash window is ignored while the owned app window is known.
+    val splash = WindowIdentity(4, WindowKind.App, null, bounds = full)
+    check(resolveSurface(listOf(splash, appFull), bars, full) == Surface.App("com.app"))
+    check(resolveSurface(listOf(splash), bars, full) == Surface.Unknown)
+    // Picture-in-picture windows do not block a full-screen cover.
+    val pip = WindowIdentity(5, WindowKind.App, "com.other", pip = true, bounds = Pane(60, 100, 100, 180))
+    check(resolveSurface(listOf(pip, appFull), bars, full) == Surface.App("com.app"))
+    // Foreground system window and essential app events resolve essential.
+    val shade = WindowIdentity(6, WindowKind.System, focused = true, bounds = full)
+    check(resolveSurface(listOf(shade, appFull), bars, full) == Surface.Essential)
+    check(resolveSurface(listOf(appFull), bars, full, null, "com.android.launcher3") == Surface.Essential)
+    // Own and IME source events are inert.
+    check(resolveSurface(listOf(own, app), bars, full, own.id, "com.scaevo") == Surface.Overlay)
+    val ime = WindowIdentity(7, WindowKind.Ime, focused = true, bounds = Pane(0, 100, 100, 200))
+    check(resolveSurface(listOf(ime, app), bars, full, ime.id) == Surface.Ime)
+    // Own overlay focus with two app owners keeps the covered target when supplied.
+    val appB = WindowIdentity(8, WindowKind.App, "com.b", bounds = Pane(0, 0, 50, 200))
+    check(resolveSurface(listOf(own, app, appB), bars, full, keep = "com.app") == Surface.App("com.app"))
+    check(resolveSurface(listOf(own, app, appB), bars, full) == Surface.Unknown)
+    // Event hints must match the resolved owner before a cover exists...
+    check(resolveSurface(listOf(appFull), bars, full, null, "com.other") == Surface.Unknown)
+    check(resolveSurface(listOf(appFull), bars, full, 1, "com.app") == Surface.App("com.app"))
+    // ...but stale hints never tear down an attached cover.
+    check(resolveSurface(listOf(appFull), bars, full, null, "com.other", keep = "com.app") ==
+        Surface.App("com.app"))
+    check(resolveSurface(listOf(own, app), bars, full, 99, null, keep = "com.app") ==
+        Surface.App("com.app"))
+    // Split-screen keeps a scoped pane cover for the focused app.
+    val left = Pane(0, 0, 50, 200)
+    val right = Pane(50, 0, 100, 200)
+    val appLeft = WindowIdentity(9, WindowKind.App, "com.app", focused = true, bounds = left)
+    val appRight = WindowIdentity(10, WindowKind.App, "com.b", bounds = right)
+    check(resolveSurface(listOf(appLeft, appRight), bars, full) == Surface.App("com.app", left))
+}
+
 fun main() {
     val first = BlockSession(1).app("A", 100).reduce(Signal.Cover)
     eventOrder(first)
     windowChanges(first)
     exits(first)
     invalidations(first)
+    surfaceChecks()
 }
