@@ -3,20 +3,93 @@ package com.scaevo.data.usage
 import java.time.Instant
 import java.time.ZoneId
 
+/** Half-open wall-clock intervals, aligned with Android's usage event timestamps. */
+internal data class CoveredTime(val pkg: String, val start: Long, val end: Long) {
+    fun encode() = "$start:$end:$pkg"
+
+    companion object {
+        fun decode(value: String): CoveredTime? {
+            val parts = value.split(':', limit = 3)
+            if (parts.size != 3 || parts[2].isBlank()) return null
+            val start = parts[0].toLongOrNull() ?: return null
+            val end = parts[1].toLongOrNull() ?: return null
+            return if (end > start) CoveredTime(parts[2], start, end) else null
+        }
+    }
+}
+
+/** Intersect only the covered package's actual foreground time, never another app's. */
+internal class Coverage private constructor(
+    private val byPackage: Map<String, List<CoveredTime>>,
+    private val active: CoveredTime?
+) {
+    constructor(intervals: List<CoveredTime>) : this(
+        intervals.groupBy { it.pkg }.mapValues { merge(it.value) }, null
+    )
+
+    fun during(cover: CoveredTime) = Coverage(byPackage, cover)
+
+    fun finish(now: Long): Coverage {
+        val cover = active ?: return this
+        if (now <= cover.start) return Coverage(byPackage, null)
+        val completed = cover.copy(end = now)
+        val spans = byPackage[cover.pkg].orEmpty()
+        val updated = if (spans.isEmpty() || spans.last().end < cover.start) spans + completed
+            else merge(spans + completed)
+        return Coverage(byPackage + (cover.pkg to updated), null)
+    }
+
+    fun since(cutoff: Long): Coverage = Coverage(
+        byPackage.mapValues { (_, spans) -> spans.dropWhile { it.end <= cutoff } }
+            .filterValues { it.isNotEmpty() }, active
+    )
+
+    fun records(): Set<String> = buildSet {
+        byPackage.values.forEach { spans -> spans.forEach { add(it.encode()) } }
+    }
+
+    fun overlap(pkg: String, start: Long, end: Long): Long {
+        if (end <= start) return 0L
+        val stop = if (active?.pkg == pkg) active.start.coerceIn(start, end) else end
+        var total = end - stop
+        if (stop == start) return total
+        val spans = byPackage[pkg] ?: return total
+        val position = spans.binarySearchBy(start) { it.end }
+        val first = if (position < 0) -position - 1 else position + 1
+        for (index in first until spans.size) {
+            val span = spans[index]
+            if (span.start >= stop) break
+            total += minOf(stop, span.end) - maxOf(start, span.start)
+        }
+        return total
+    }
+
+    companion object {
+        private fun merge(spans: List<CoveredTime>): List<CoveredTime> {
+            val merged = mutableListOf<CoveredTime>()
+            for (span in spans.sortedBy { it.start }) {
+                val previous = merged.lastOrNull()
+                if (previous == null || previous.end < span.start) merged.add(span)
+                else if (span.end > previous.end) merged[merged.lastIndex] = previous.copy(end = span.end)
+            }
+            return merged
+        }
+    }
+}
+
 data class UsageSnapshot(
     val byPackage: Map<String, LongArray>,
     val openings: Map<String, Int>,
     val unlocks: Int,
     val hasEvents: Boolean
-) {
-    fun hourly(): LongArray = LongArray(24) { hour -> byPackage.values.sumOf { it[hour] } }
-}
+)
 
 /** A single, non-overlapping foreground timeline, clipped to [start, end). */
 internal class UsageTimeline(
     private val start: Long,
     private val end: Long,
-    private val zone: ZoneId
+    private val zone: ZoneId,
+    private val coverage: Coverage = Coverage(emptyList())
 ) {
     private val hours = mutableMapOf<String, LongArray>()
     private val visits = mutableMapOf<String, Int>()
@@ -62,7 +135,7 @@ internal class UsageTimeline(
 
     fun keyguard(time: Long, shown: Boolean) {
         if (shown) interrupt(time)
-        else if (time >= start && time < end) unlocks++
+        else if (locked && time >= start && time < end) unlocks++
         locked = shown
         if (!shown && interactive) begin(time)
     }
@@ -70,6 +143,7 @@ internal class UsageTimeline(
     fun reboot(time: Long, startup: Boolean) {
         // Without a shutdown event there is no reliable end for the old activity.
         if (!startup) close(time)
+        since = null
         active = null
         activity = null
         lastVisit = null
@@ -105,14 +179,16 @@ internal class UsageTimeline(
         while (cursor < stop) {
             // Frequent app switches usually fall in the same local hour.
             if (cursor < cachedStart || cursor >= cachedEnd) {
-                val local = Instant.ofEpochMilli(cursor).atZone(zone)
+                val instant = Instant.ofEpochMilli(cursor)
+                val local = instant.atZone(zone)
                 cachedStart = cursor
                 cachedHour = local.hour
-                cachedEnd = local.withMinute(0).withSecond(0).withNano(0)
-                    .plusHours(1).toInstant().toEpochMilli()
+                // Rounding a repeated local hour can jump backwards on 30-minute DST changes.
+                val hourEnd = cursor + 3_600_000L - local.toLocalTime().toNanoOfDay() / 1_000_000L % 3_600_000L
+                cachedEnd = minOf(hourEnd, zone.rules.nextTransition(instant)?.instant?.toEpochMilli() ?: Long.MAX_VALUE)
             }
             val until = minOf(stop, cachedEnd)
-            buckets[cachedHour] += until - cursor
+            buckets[cachedHour] += until - cursor - coverage.overlap(pkg, cursor, until)
             cursor = until
         }
     }

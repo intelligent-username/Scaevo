@@ -339,7 +339,7 @@ private fun BlockNotice(model: BlockOverlayModel, modifier: Modifier, onExit: (B
                         }
                     }
                 }
-                Text("Time may still count and media may continue.",
+                Text("Time here doesn’t count toward your limits. Media may still play.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
             HorizontalDivider(color = scheme.outlineVariant)

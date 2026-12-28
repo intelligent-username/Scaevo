@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.scaevo.blocking.RuleStore
+import com.scaevo.blocking.ColorRules
 import com.scaevo.data.settings.LocalFiles
 import com.scaevo.data.settings.ImportPreview
 import com.scaevo.data.settings.PendingCreditConfirmation
@@ -27,6 +28,8 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     val appearance = settingsRepository.appearance
     val warningMinutes = settingsRepository.warningMinutes
+    internal val colors = settingsRepository.colors
+    internal fun setColors(value: ColorRules) = settingsRepository.setColors(value)
     val settings = rules.state
     val undo = rules.undo
     val message = MutableStateFlow<String?>(null)

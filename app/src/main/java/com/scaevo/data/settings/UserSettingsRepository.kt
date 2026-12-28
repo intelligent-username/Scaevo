@@ -2,6 +2,7 @@ package com.scaevo.data.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.scaevo.blocking.ColorRules
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +24,15 @@ class UserSettingsRepository @Inject constructor(
 
     private val _warningMinutes = MutableStateFlow(readWarnings(prefs))
     val warningMinutes: StateFlow<List<Int>> = _warningMinutes.asStateFlow()
+
+    private val _colors = MutableStateFlow(ColorRules.decode(prefs.getStringSet(KEY_COLORS, null).orEmpty()))
+    internal val colors = _colors.asStateFlow()
+
+    internal fun setColors(value: ColorRules) {
+        require(value.valid)
+        prefs.edit().putStringSet(KEY_COLORS, value.encode()).apply()
+        _colors.value = value
+    }
 
     fun setIncludeHomeScreen(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_INCLUDE_HOME, enabled).apply()
@@ -96,6 +106,7 @@ class UserSettingsRepository @Inject constructor(
         private const val KEY_WEEKLY_LAUNCH = "appearance_weekly_launch"
         private const val KEY_MONDAY_START = "appearance_monday_start"
         private const val KEY_WARNINGS = "warning_minutes"
+        private const val KEY_COLORS = "protection_colors_v1"
         private const val KEY_MODE = "appearance_mode"
         private const val KEY_SHOW_APP_NAMES = "appearance_show_app_names"
         private const val KEY_LIST_CATEGORIES = "appearance_list_categories"

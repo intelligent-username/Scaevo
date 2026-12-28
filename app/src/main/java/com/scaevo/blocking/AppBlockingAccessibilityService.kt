@@ -66,6 +66,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private val preferences by lazy { entryPoint.userSettingsRepository() }
     private val history by lazy { getSharedPreferences("interventions", MODE_PRIVATE) }
     private val overlay by lazy { BlockOverlay(this, preferences, ::onFirstDraw, ::lostCover) }
+    private val colorOverlay by lazy { ColorOverlay(this) }
     private val ops by lazy { getSystemService(APP_OPS_SERVICE) as AppOpsManager }
     private val debug by lazy { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
 
@@ -295,6 +296,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun resetTarget() {
+        if (opaqueDrawn) usageStatsHelper.finishCover()
+        colorOverlay.hide()
         cancelRecovery()
         wake?.cancel()
         exitTimeout?.cancel()
@@ -313,7 +316,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private fun evidence(policy: BudgetPolicy, pkg: String, now: ZonedDateTime, elapsed: Long): BlockingUsage.Evidence {
         if (!policy.needsUsage(pkg)) return BlockingUsage.Evidence()
         val targets = setOfNotNull(pkg, policy.categories[pkg])
-        return usage.evidence(now, elapsed, pkg, session.foregroundEpoch) { totals ->
+        return usage.evidence(now, elapsed, pkg, session.foregroundEpoch, usageStatsHelper::coveredMs) { totals ->
             targets.any { target ->
                 val cap = policy.limits[target] ?: 0
                 cap > 0 && policy.consumed(target, totals) >= cap * 60_000L
@@ -322,7 +325,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     /** A completion rechecks the newest foreground, never the original request's decision. */
-    private fun requestUsage(pkg: String?) {
+    private fun requestUsage(pkg: String) {
         val scope = connection ?: return
         val request = usage.begin(ZonedDateTime.now(), SystemClock.elapsedRealtime(), pkg,
             session.foregroundEpoch) ?: return
@@ -354,16 +357,26 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         val sample = evidence(policy, pkg, now, elapsed)
         val live = if (bankReady) bank.projected() else null
         val result = policy.resolve(pkg, now, sample.totals, live, sample.unavailable, bankFailed)
+        val colors = preferences.colors.value
         mark("decision")
         if (result is BlockDecision.Allow) {
             session = session.reduce(Signal.Allow)
             countedTarget = null
             hide()
-        } else if (!cover(pkg, current, result)) return
-        val wait = policy.nextWake(pkg, now, sample.totals, live, current.ledger.pending.values,
-            preferences.warningMinutes.value, sample.refreshInMs)
+            colorOverlay.show(colors.resolve(pkg, policy.categories[pkg], result.decision.remainingMs), pane)
+        } else {
+            colorOverlay.hide()
+            if (!cover(pkg, current, result)) return
+        }
+        val warnings = preferences.warningMinutes.value
+        // An enforced denial freezes usage. Still wake for rule, bank and day changes
+        // and retry unavailable evidence; never poll Android for a frozen countdown.
+        val frozen = result is BlockDecision.Block && !sample.unavailable
+        val refresh = if (frozen) null else sample.refreshInMs
+        val wait = policy.nextWake(pkg, now, if (frozen) null else sample.totals, live,
+            current.ledger.pending.values, if (colors.enabled) warnings + colors.thresholds else warnings, refresh)
         armWake(elapsed + wait)
-        if (sample.refreshInMs == 0L) requestUsage(pkg)
+        if (refresh == 0L) requestUsage(pkg)
         if (result is BlockDecision.Allow) warning(current, policy, result.decision)
         else lookupLabel(pkg)
     }
@@ -386,6 +399,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (safety?.isActive != true) safety = connection?.launch {
             while (isActive && model != null) {
                 delay(SAFETY_MS)
+                if (opaqueDrawn) usageStatsHelper.checkpointCover()
                 accept()
             }
         }
@@ -447,6 +461,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         safety = null
         if (model == null) return
         mark("remove")
+        if (opaqueDrawn) usageStatsHelper.finishCover()
         coveredWindow.clear()
         model = null
         retryExit = false
@@ -529,6 +544,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         }
         if (!opaqueDrawn) {
             opaqueDrawn = true
+            usageStatsHelper.startCover(drawn.target)
             mark("opaque")
         }
         if (drawn.explanation == null) return
@@ -592,6 +608,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         scope.launch { rules.state.collect { if (settings != null) applyRules(it) } }
         scope.launch { bank.state.collect { if (bankReady) accept(refresh = true) } }
         scope.launch { preferences.warningMinutes.collect { if (settings != null) accept(refresh = true) } }
+        scope.launch { preferences.colors.collect { if (settings != null) accept(refresh = true) } }
         loadRoles()
         scope.launch { awaitBank() }
         scheduleRefresh(0L)
@@ -636,8 +653,6 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (changed) invalidateUsage()
         updateStatus()
         accept(refresh = true)
-        if (changed && next.policy().limits.values.any { it > 0 } &&
-            session.target?.let { next.policy().needsUsage(it) } != true) requestUsage(null)
         val due = next.ledger.pending.values.map { it.dueMs } + listOfNotNull(next.focus?.untilMs)
         ruleWake?.cancel()
         if (!rulesReady) scheduleRefresh(RETRY_MS)

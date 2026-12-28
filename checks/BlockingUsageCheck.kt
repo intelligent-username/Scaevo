@@ -6,7 +6,7 @@ import java.time.ZonedDateTime
 private val start = ZonedDateTime.parse("2026-12-27T12:00:00Z")
 private fun at(ms: Long) = start.plusNanos(ms * 1_000_000L)
 
-private fun BlockingUsage.read(ms: Long, pkg: String? = "a", epoch: Long = 1L) =
+private fun BlockingUsage.read(ms: Long, pkg: String = "a", epoch: Long = 1L) =
     checkNotNull(begin(at(ms), ms, pkg, epoch))
 
 private fun BlockingUsage.view(ms: Long, pkg: String = "a", epoch: Long = 1L) =
@@ -20,10 +20,17 @@ private fun projection() {
         check(cache.begin(at(10), 10, "a", 1) == null)
     }
     check(cache.finish(first, at(300), 300, mapOf("a" to 58_000L, "b" to 1_000L), true))
+    val covered = cache.evidence(at(5_000), 5_000, "a", 1, { pkg, from, to ->
+        check(pkg == "a" && from == first.endMs && to - from == 5_000L)
+        4_500L
+    }) { it.values.sum() >= 60_000L }
+    check(covered.totals?.get("a") == 58_500L && covered.refreshInMs == 9_000L)
+    val paused = cache.evidence(at(6_000), 6_000, "a", 1, { _, from, to -> to - from }) { false }
+    check(paused.totals?.get("a") == 58_000L)
     repeat(100) {
         val result = cache.view(999)
         check(result.totals == mapOf("a" to 58_999L, "b" to 1_000L))
-        check(result.refreshInMs == 14_001L)
+        check(result.refreshInMs == 13_001L)
     }
     check(cache.view(1_000) == BlockingUsage.Evidence(refreshInMs = 0L))
     val confirmation = cache.read(1_000)
@@ -38,8 +45,8 @@ private fun projection() {
 
 private fun transitions() {
     val cache = BlockingUsage()
-    val warm = cache.read(0, null, 0)
-    check(cache.finish(warm, at(20), 20, emptyMap(), true))
+    val previous = cache.read(0, "b", 0)
+    check(cache.finish(previous, at(20), 20, emptyMap(), true))
     check(cache.view(20).totals == null)
     val a = cache.read(20)
     check(cache.view(30, "b", 2).totals == null)
@@ -49,7 +56,7 @@ private fun transitions() {
     val b = cache.read(40, "b", 2)
     check(!cache.finish(a, at(50), 50, null, false))
     check(cache.finish(b, at(60), 60, mapOf("a" to 30L), true))
-    check(!cache.finish(warm, at(70), 70, emptyMap(), true))
+    check(!cache.finish(previous, at(70), 70, emptyMap(), true))
     check(cache.view(70, "b", 2).totals == mapOf("a" to 30L, "b" to 30L))
     check(cache.view(70, "b", 3).totals == null)
     val late = cache.read(80)
@@ -93,7 +100,22 @@ private fun clocks() {
     check(cache.view(39).totals == null)
 }
 
+private fun prefetch() {
+    val cache = BlockingUsage()
+    check(cache.finish(cache.read(0), at(1), 1, mapOf("a" to 5L), true))
+    check(cache.view(13_999).refreshInMs == 1L)
+    check(cache.view(14_000).refreshInMs == 0L)
+    val next = cache.read(14_000)
+    repeat(1000) { check(cache.begin(at(14_500), 14_500, "a", 1) == null) }
+    check(cache.view(14_500).totals?.get("a") == 14_505L)
+    check(cache.view(14_500).refreshInMs == 500L)
+    check(cache.view(15_000).totals == null)
+    check(cache.finish(next, at(15_001), 15_001, mapOf("a" to 14_005L), true))
+    check(cache.view(15_001).totals?.get("a") == 15_006L)
+}
+
 fun main() {
+    prefetch()
     projection()
     transitions()
     unavailable()

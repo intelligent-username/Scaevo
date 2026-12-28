@@ -10,16 +10,75 @@ import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.ZoneId
 import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 
 private const val LEGACY_BLOCKED_ACTIVITY = "com.scaevo.blocking.BlockedActivity"
+private const val RETENTION_MS = 10 * 86_400_000L
 
+@Singleton
 class UsageStatsHelper @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val usage = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
     private val packages = context.packageManager
+    private val coverPrefs = context.getSharedPreferences("usage_covers", Context.MODE_PRIVATE)
+    private val checkpoint = context.getSharedPreferences("usage_cover_checkpoint", Context.MODE_PRIVATE)
+    @Volatile private var coverage = Coverage(buildList {
+        coverPrefs.getStringSet("intervals", null).orEmpty().mapNotNullTo(this, CoveredTime::decode)
+        checkpoint.getString("last", null)?.let(CoveredTime::decode)?.let { add(it) }
+    }).since(System.currentTimeMillis() - RETENTION_MS)
+    private val writes = Channel<Coverage>(Channel.CONFLATED)
+    private var activeCover: CoveredTime? = null
+    private var lastPrune = System.currentTimeMillis()
 
-    data class AppForegroundDuration(val packageName: String, val totalForegroundMs: Long)
+    init {
+        // Each immutable index includes all previous closes. A slow disk only needs the newest one.
+        CoroutineScope(Dispatchers.IO).launch {
+            for (index in writes) coverPrefs.edit().putStringSet("intervals", index.records()).apply()
+        }
+    }
+
+    @Synchronized
+    internal fun startCover(pkg: String) {
+        if (activeCover?.pkg == pkg) return
+        finishCover()
+        val now = System.currentTimeMillis()
+        val cover = CoveredTime(pkg, now, now)
+        activeCover = cover
+        coverage = coverage.during(cover)
+    }
+
+    /** Only persist finite intervals: process death must not exempt future foreground use. */
+    @Synchronized
+    internal fun checkpointCover() {
+        val active = activeCover ?: return
+        val now = System.currentTimeMillis()
+        if (now - active.end < 30_000L) return
+        val interval = active.copy(end = now)
+        activeCover = interval
+        checkpoint.edit().putString("last", interval.encode()).apply()
+    }
+
+    @Synchronized
+    internal fun finishCover() {
+        if (activeCover == null) return
+        val now = System.currentTimeMillis()
+        activeCover = null
+        var closed = coverage.finish(now)
+        if (now - lastPrune >= 86_400_000L) {
+            closed = closed.since(now - RETENTION_MS)
+            lastPrune = now
+        }
+        coverage = closed
+        writes.trySend(closed)
+    }
+
+    internal fun coveredMs(pkg: String, start: Long, end: Long): Long =
+        coverage.overlap(pkg, start, end)
 
     fun snapshot(
         startMs: Long,
@@ -29,7 +88,7 @@ class UsageStatsHelper @Inject constructor(
         zone: ZoneId = ZoneId.systemDefault()
     ): UsageSnapshot? {
         if (!hasUsagePermission() || endMs < startMs) return null
-        val timeline = UsageTimeline(startMs, endMs, zone)
+        val timeline = UsageTimeline(startMs, endMs, zone, coverage)
         val ignored = excluded + setOf("android", "com.android.systemui") +
             listOfNotNull(if (includeHomeScreen) null else currentHome())
         val events = usage.queryEvents(startMs - 86_400_000L, endMs) ?: return null
@@ -56,21 +115,6 @@ class UsageStatsHelper @Inject constructor(
         }
         return timeline.finish().takeIf { hasUsagePermission() }
     }
-
-    fun queryForegroundDurationsForRange(
-        startMs: Long, endMs: Long, includeHomeScreen: Boolean = false
-    ): List<AppForegroundDuration> =
-        snapshot(startMs, endMs, includeHomeScreen)?.byPackage.orEmpty()
-            .map { (pkg, hours) -> AppForegroundDuration(pkg, hours.sum()) }
-
-    fun queryLaunchCounts(startMs: Long, endMs: Long, includeHomeScreen: Boolean = false) =
-        snapshot(startMs, endMs, includeHomeScreen)?.openings.orEmpty()
-
-    fun queryHourlyBreakdown(startMs: Long, endMs: Long, includeHomeScreen: Boolean = false) =
-        snapshot(startMs, endMs, includeHomeScreen)?.hourly() ?: LongArray(24)
-
-    fun queryUnlockCount(startMs: Long, endMs: Long) =
-        snapshot(startMs, endMs)?.unlocks ?: 0
 
     @Suppress("DEPRECATION")
     fun hasUsagePermission(): Boolean {
@@ -109,6 +153,4 @@ class UsageStatsHelper @Inject constructor(
         PackageManager.MATCH_DEFAULT_ONLY
     )?.activityInfo?.packageName
 
-    fun isHomePackage(packageName: String?): Boolean =
-        packageName != null && packageName == currentHome()
 }

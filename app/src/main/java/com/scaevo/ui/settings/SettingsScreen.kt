@@ -52,6 +52,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     val dark = appearance.mode.isDark(isSystemInDarkTheme())
     val warnings by viewModel.warningMinutes.collectAsStateWithLifecycle()
+    val colorRules by viewModel.colors.collectAsStateWithLifecycle()
+    var editColors by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (editColors) ColorEditor(colorRules, onDismiss = { editColors = false }) {
+        viewModel.setColors(it)
+        editColors = false
+    }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
@@ -152,6 +158,14 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                 }
             }
             Section("Protection") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    SettingToggle("Change color", colorRules.enabled) {
+                        viewModel.setColors(colorRules.copy(enabled = it))
+                    }
+                }
+                TextButton(onClick = { editColors = true }) { Text("Edit") }
+            }
             SettingToggle("Delay limit increases", days > 0) { proposed = "delay" to if (it) "1" else "0" }
             AnimatedVisibility(days > 0) {
                 Column {
@@ -348,7 +362,7 @@ private fun SettingLink(title: String, detail: String? = null, enabled: Boolean 
 }
 
 @Composable
-private fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> Unit) {
+internal fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f).padding(end = 8.dp))
