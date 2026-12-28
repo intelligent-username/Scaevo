@@ -97,8 +97,10 @@ fun ReportScreen(
         })
     }) { inset ->
         androidx.compose.runtime.key(range) {
-            LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+            LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
                 item {
+                    Text("Review usage and changes over time.", Modifier.padding(bottom = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     SegmentBar(Period.entries.map { it.name }, period.ordinal) { index ->
                         val type = Period.entries[index]
                         if (type == Period.Custom) choose(type)

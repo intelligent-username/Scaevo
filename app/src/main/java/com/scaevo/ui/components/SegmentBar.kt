@@ -6,6 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -56,8 +58,12 @@ fun SegmentBar(labels: List<String>, selected: Int, modifier: Modifier = Modifie
             Row(Modifier.selectableGroup().height(IntrinsicSize.Min)) {
                 labels.forEachIndexed { i, label ->
                     val emphasis by animateFloatAsState(if (i == selected) 1f else .96f, tween(duration), label = "Tab emphasis")
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
                     Box(Modifier.width(width).fillMaxHeight().heightIn(min = 48.dp).clip(inner)
-                        .selectable(i == selected, role = Role.Tab) { onSelect(i) }
+                        .background(if (pressed) colors.primary.copy(alpha = .14f) else Color.Transparent)
+                        .selectable(i == selected, interactionSource = interaction, indication = null,
+                            role = Role.Tab) { onSelect(i) }
                         .padding(horizontal = 2.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
                         Text(label, Modifier.graphicsLayer { scaleX = emphasis; scaleY = emphasis },
                             textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium,

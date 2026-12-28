@@ -16,19 +16,19 @@ async function run(browser) {
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   const click = s => page.locator(s).click();
-  const tab = name => click(`nav [data-screen="${name}"]`);
-  const shot = (name, selector = '.phone') => page.locator(selector).screenshot({
+  const tab = name => click(`#preview nav [data-screen="${name}"]`);
+  const shot = (name, selector = '#preview .phone') => page.locator(selector).screenshot({
     path: path.join(output, name + '.png'), animations: 'disabled'
   });
   await page.goto(url);
   console.log('Chromium', browser.version(), output);
   const mode = async i => {
     await tab('Settings');
-    await page.selectOption('#graph', { index: i });
+    await page.selectOption('#preview #graph', { index: i });
     await tab('Home');
     await page.evaluate(() => document.getAnimations().forEach(a => a.finish()));
   };
-  const tip = () => page.evaluate(() => document.querySelector('[role=tooltip]:not([hidden])')?.innerText ?? null);
+  const tip = () => page.evaluate(() => document.querySelector('#preview [role=tooltip]:not([hidden])')?.innerText ?? null);
   const box = async selector => {
     const el = page.locator(selector).first();
     await el.scrollIntoViewIfNeeded();
@@ -36,7 +36,7 @@ async function run(browser) {
   };
   for (const [i, name] of ['bars', 'ring', 'ribbon'].entries()) {
     await mode(i);
-    const selector = ['.plot', '.ring', '.ribbon-row'][i];
+    const selector = ['#preview .plot', '#preview .ring', '#preview .ribbon-row'][i];
     const b = await box(selector);
     const move = f => page.mouse.move(b.x + b.width * f, b.y + b.height * (i === 1 ? .5 : .72));
     await move(i === 1 ? .91 : .27);
@@ -58,7 +58,7 @@ async function run(browser) {
     await slider.press('ArrowRight');
     console.log('keyboard', await slider.getAttribute('aria-valuetext'));
     if (phase === 'verify') assert.equal(await slider.getAttribute('aria-valuenow'), '2');
-    if (i !== 1) await click('[data-full]');
+    if (i !== 1) await click('#preview [data-full]');
     const area = await box(selector);
     const touch = await page.context().newCDPSession(page);
     const send = (type, f, dy=0) => touch.send('Input.dispatchTouchEvent', {type, touchPoints: f == null ? [] :
@@ -80,26 +80,26 @@ async function run(browser) {
       assert.equal(await tip(), null);
       assert.equal(await page.evaluate(()=>anchorDay),0);
     }
-    const beforeScroll=await page.locator('#screen').evaluate(el=>el.scrollTop);
+    const beforeScroll=await page.locator('#preview #screen').evaluate(el=>el.scrollTop);
     await send('touchStart',.9);
     await send('touchMove',.9,-36);
     await send('touchMove',.9,-80);
     await send('touchEnd');
     await touch.detach();
-    const delta=await page.locator('#screen').evaluate(el=>el.scrollTop)-beforeScroll;
+    const delta=await page.locator('#preview #screen').evaluate(el=>el.scrollTop)-beforeScroll;
     console.log('vertical scroll',delta);
     if(phase==='verify') assert.equal(await tip(), null);
     if (i===1) {
-      await click('[data-slice="5"]');
-      console.log('small slice', await page.locator('.ring output').innerText());
-      if (phase === 'verify') assert.match(await page.locator('.ring output').innerText(), /Other/);
+      await click('#preview [data-slice="5"]');
+      console.log('small slice', await page.locator('#preview .ring output').innerText());
+      if (phase === 'verify') assert.match(await page.locator('#preview .ring output').innerText(), /Other/);
     }
     const widths = await page.evaluate(() => {
       const readings = [];
       for (const width of [280,320,390,600]) for(const font of [16,32]) {
         document.documentElement.style.fontSize = font+'px';
         $('#deviceWidth').value = width; fitDevice();
-        const chart = $('.viz');
+        const chart = $('#preview .viz');
         const overflow = chart.scrollWidth - chart.clientWidth;
         const ticks = [...(chart.querySelector('.ticks')?.querySelectorAll('span') || [])].filter(t=>t.offsetWidth);
         readings.push([width,font,overflow,ticks.length]);
@@ -111,7 +111,7 @@ async function run(browser) {
     if (phase === 'verify') assert.ok(widths.every(row=>row[2]<=1 && (i===1||row[3]>=2)));
     await page.evaluate(()=>{demoScenario='missing';showWeek=true;render();$('#screen').scrollTop=0});
     await shot(name+'-week');
-    if(phase==='verify') assert.match(await page.locator('.viz').innerText(),/Missing: Tue/);
+    if(phase==='verify') assert.match(await page.locator('#preview .viz').innerText(),/Missing: Tue/);
     if(i!==1) {
       await slider.press('End');
       await slider.press('ArrowLeft');
@@ -119,12 +119,12 @@ async function run(browser) {
       if(phase==='verify') assert.match(await slider.getAttribute('aria-valuetext'), /Missing/);
     }
     await page.evaluate(()=>{demoScenario='empty';showWeek=false;render()});
-    if(phase==='verify') assert.match(await page.locator('#screen').innerText(), /No tracked usage/);
+    if(phase==='verify') assert.match(await page.locator('#preview #screen').innerText(), /No tracked usage/);
     await page.evaluate(()=>{demoScenario='missing';anchorDay=-1;render()});
-    if(phase==='verify') assert.match(await page.locator('#screen').innerText(), /Usage is missing/);
+    if(phase==='verify') assert.match(await page.locator('#preview #screen').innerText(), /Usage is missing/);
     const history = await page.evaluate(()=>{
       demoScenario='normal';anchorDay=-7;showWeek=true;demoMotion=true;light=false;theme();render();
-      const chart=$('.viz');
+      const chart=$('#preview .viz');
       const checks=[];
       for(const width of [280,320,390,600]) for(const font of [16,32]){
         $('#deviceWidth').value=width;fitDevice();document.documentElement.style.fontSize=font+'px';
@@ -148,7 +148,7 @@ async function run(browser) {
       const results=[];
       for(let p=0;p<palettes.length;p++) for(const bright of [true,false]){
         palette=p;light=bright;theme();demoScenario='over';anchorDay=0;showWeek=false;render();
-        const chart=$('.viz'),s=chart.querySelector('[role=slider]');
+        const chart=$('#preview .viz'),s=chart.querySelector('[role=slider]');
         results.push([getComputedStyle(document.body).backgroundColor,s.getAttribute('aria-valuetext'),
           chart.scrollWidth-chart.clientWidth]);
       }
@@ -182,8 +182,8 @@ async function run(browser) {
         demoAssignments[b.id]=label;
         importedDays[dateKey(demoDate(0))]=[{id:a.id,minutes:240,opens:4},{id:b.id,minutes:1,opens:1}];
         demoScenario='normal';anchorDay=0;showWeek=false;render();
-        $('[data-slice="1"]').click();
-        return [$('.ring output').textContent,$('.viz').scrollWidth-$('.viz').clientWidth];
+        $('#preview [data-slice="1"]').click();
+        return [$('#preview .ring output').textContent,$('#preview .viz').scrollWidth-$('#preview .viz').clientWidth];
       });
       console.log('tiny slice',tiny);
       await shot('tiny-ring');
@@ -202,8 +202,8 @@ async function run(browser) {
     });
   }
   await tab('Budgets');
-  await click('[data-budget="4"]');
-  await click('#demoSchedule');
+  await click('#preview [data-budget="0"]');
+  await click('#preview #demoSchedule');
   const subsets=await page.evaluate(()=>{
     const days=[...document.querySelectorAll('[data-schedule-day]')];
     const target=$('#scheduleTarget');
@@ -269,7 +269,7 @@ async function run(browser) {
     assert.deepEqual(sample,[false,true,true,false,false]);
     assert.deepEqual(await page.evaluate(()=>demoSchedules[0].days.map(d=>weekDays[d-1])),picked);
   }
-  await click('[data-edit-schedule="0"]');
+  await click('#preview [data-edit-schedule="0"]');
   if (phase==='verify') {
     assert.deepEqual(await highlighted(),picked);
     assert.ok(await page.isDisabled('#ok'));
@@ -278,7 +278,7 @@ async function run(browser) {
   console.log('no days', await page.locator('#scheduleSummary').innerText(),await page.isDisabled('#ok'));
   if(phase==='verify') assert.ok(await page.isDisabled('#ok'));
   await click('#cancel');
-  await click('#demoSchedule');
+  await click('#preview #demoSchedule');
   await click('.day-sets button:nth-child(3)');
   if(phase==='verify') assert.equal((await highlighted()).length,7);
   await click('.day-sets button:first-child');
@@ -293,18 +293,18 @@ async function run(browser) {
     return [[18,9,0],[19,8,59],[19,9,0]].map(([d,h,m])=>!!scheduledEnd(rule,new Date(2026,11,d,h,m)));
   });
   if(phase==='verify') assert.deepEqual(boundaries,[true,true,false]);
-  await click('[data-remove-schedule="1"]');
+  await click('#preview [data-remove-schedule="1"]');
   await click('#cancel');
-  if(phase==='verify') assert.equal(await page.locator('.schedule').count(),2);
-  await click('[data-remove-schedule="1"]');
+  if(phase==='verify') assert.equal(await page.locator('#preview .schedule').count(),2);
+  await click('#preview [data-remove-schedule="1"]');
   await click('#ok');
-  if(phase==='verify') assert.equal(await page.locator('.schedule').count(),1);
-  await click('[data-edit-schedule="0"]');
+  if(phase==='verify') assert.equal(await page.locator('#preview .schedule').count(),1);
+  await click('#preview [data-edit-schedule="0"]');
   await page.fill('#scheduleEnd','08:30');
   await click('#ok');
-  console.log('edited',await page.locator('.schedule').innerText());
-  if(phase==='verify') assert.match(await page.locator('.schedule').innerText(),/08:30/);
-  await click('#demoSchedule');
+  console.log('edited',await page.locator('#preview .schedule').innerText());
+  if(phase==='verify') assert.match(await page.locator('#preview .schedule').innerText(),/08:30/);
+  await click('#preview #demoSchedule');
   await page.selectOption('#scheduleTarget',{label:'Gmail'});
   await page.fill('#scheduleStart','21:30');
   await page.fill('#scheduleEnd','23:00');
@@ -325,23 +325,25 @@ async function run(browser) {
     assert.doesNotMatch(gate[0][2],/Scheduled block/);
   }
   await tab('Focus');
-  await click('#bankStart');
+  await click('#preview #bankStart');
   await page.evaluate(()=>{advanceSample(30);render()});
   await shot('focus');
-  console.log('Running Focus controls', await page.locator('.phone button:visible').allTextContents());
+  console.log('Running Focus controls', await page.locator('#preview .phone button:visible').allTextContents());
   if(phase==='verify') {
-    assert.deepEqual(await page.locator('.phone button:visible').allTextContents(),['Pause']);
-    assert.match(await page.locator('#bankTimer').innerText(),/^00:30:/);
+    assert.deepEqual(await page.locator('#preview .phone button:visible').allTextContents(),['']);
+    assert.equal(await page.locator('#preview #bankPause').getAttribute('aria-label'),'Pause focus timer');
+    assert.match(await page.locator('#preview #bankTimer').innerText(),/^00:30:/);
   }
-  await click('#bankPause');
-  await click('#bankStart');
-  await click('#bankPause');
-  await click('#bankSwitch');
-  await click('#bankStart');
+  await click('#preview #bankPause');
+  await click('#preview #bankStart');
+  await click('#preview #bankPause');
+  await click('#preview #bankSwitch');
+  await click('#preview #bankStart');
   await page.evaluate(()=>{advanceSample(12);render()});
-  console.log('Relax',await page.locator('#bankTimer').innerText());
+  console.log('Relax',await page.locator('#preview #bankTimer').innerText());
   if(phase==='verify') {
-    assert.equal(await page.locator('.deep').count(),0);
+    assert.equal(await page.locator('#preview .deep').count(),0);
+    assert.match(await page.locator('#preview #bankBalance').innerText(),/^Elapsed for 00:12:[0-5]\d$/);
     assert.ok(await page.evaluate(()=>demoBank.balance>17.9&&demoBank.balance<18.1));
   }
   console.log('Browser diagnostics:', errors);

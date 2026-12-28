@@ -80,8 +80,11 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             IconButton(onClick = onNavigateBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         })
     }) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(20.dp),
+        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Adjust appearance, protection and access.", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Section("Appearance") {
                 Text("Theme", style = MaterialTheme.typography.titleMedium)
@@ -348,7 +351,7 @@ private fun SettingLink(title: String, detail: String? = null, enabled: Boolean 
 private fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
+        Text(label, Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = enabled, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
     }
 }

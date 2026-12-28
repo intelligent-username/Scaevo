@@ -71,7 +71,6 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
     val pageStates = rememberSaveableStateHolder()
     val selected = if (root) pagerState.currentPage else when (route) {
         "report" -> 1
-        "presets" -> 3
         else -> routes.indexOf(route).coerceAtLeast(0)
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -83,7 +82,7 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
         "dashboard" -> 0
         "reports", "report" -> 1
         "budgets" -> 2
-        "focus", "presets" -> 3
+        "focus" -> 3
         else -> 4
     }
     fun pageDirection(fromRoute: String?, toRoute: String?): Int =
@@ -149,7 +148,7 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
                         val distance = kotlin.math.abs(
                             (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                         ).coerceIn(0f, 1f)
-                        val transformation = if (appearance.reducedMotion) 1f else distance
+                        val transformation = if (appearance.reducedMotion) 0f else distance
                         Box(
                             Modifier.fillMaxSize().graphicsLayer {
                                 val scale = 1f - transformation * .08f
@@ -173,7 +172,6 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
                                     hiltViewModel(),
                                     hiltViewModel(),
                                     { showTab(0) },
-                                    { openNested("presets") },
                                     showTitle = false
                                 )
                             }
@@ -188,7 +186,6 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
                     LocalDate.ofEpochDay(arg("end").toLong()))
                 ReportScreen(hiltViewModel(), range, arg("pkg").takeUnless { it == "-" }, { nav.popBackStack() }, ::report, nested = true)
             }
-            composable("presets") { BlocklistScreen(hiltViewModel(), initialTab = 3) }
             composable("settings") { SettingsScreen(hiltViewModel()) { nav.popBackStack() } }
         }
         SegmentBar(
@@ -202,7 +199,8 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
         if (shortcut != null) {
             when {
                 shortcut in routes -> showTab(routes.indexOf(shortcut))
-                shortcut == "presets" || shortcut == "settings" -> openNested(shortcut)
+                shortcut == "presets" -> showTab(3)
+                shortcut == "settings" -> openNested(shortcut)
             }
             consumed()
         }

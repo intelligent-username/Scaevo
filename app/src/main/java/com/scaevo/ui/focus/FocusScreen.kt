@@ -42,10 +42,10 @@ import com.scaevo.ui.theme.seriesColor
 import com.scaevo.ui.utils.formatDuration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.scaevo.blocking.section
 import com.scaevo.focus.BankAction
 import com.scaevo.focus.BankMode
 import com.scaevo.ui.blocklist.BlocklistViewModel
+import com.scaevo.ui.blocklist.PresetContent
 import com.scaevo.ui.blocklist.TargetPicker
 import java.time.LocalDate
 import java.util.Locale
@@ -56,7 +56,7 @@ private fun duration(ms: Long): String {
 }
 
 @Composable
-fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: () -> Unit, openPresets: () -> Unit,
+fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: () -> Unit,
                 showTitle: Boolean = true) {
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, viewModel) {
@@ -83,6 +83,8 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         )) {
             val view = LocalView.current
             DisposableEffect(view) {
+                val previousKeepScreenOn = view.keepScreenOn
+                view.keepScreenOn = true
                 val window = (view.parent as? DialogWindowProvider)?.window
                 val controller = window?.let { WindowInsetsControllerCompat(it, view) }
                 if (window != null) {
@@ -96,6 +98,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
                     controller?.hide(WindowInsetsCompat.Type.systemBars())
                 }
                 onDispose {
+                    view.keepScreenOn = previousKeepScreenOn
                     runCatching { controller?.show(WindowInsetsCompat.Type.systemBars()) }
                 }
             }
@@ -121,7 +124,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
     }
     val tone by animateColorAsState(if (focus) MaterialTheme.colorScheme.primary else seriesColor("@autoFinance"),
         tween(if (LocalAppearance.current.reducedMotion) 0 else 280), label = "Timer mode")
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (showTitle) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Focus", style = MaterialTheme.typography.headlineMedium)
@@ -163,7 +166,8 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
             Text(time, color = tone, fontFamily = FontFamily.Monospace, fontSize = digits.sp,
                 lineHeight = (digits * 1.2f).sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
-        Text("Available ${duration(state.balanceMs)}", style = MaterialTheme.typography.titleMedium)
+        Text(if (focus) "Available ${duration(state.balanceMs)}" else "Elapsed for ${duration(state.sessionMs)}",
+            style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = {
                 if (state.running) viewModel.action(BankAction.Pause) else viewModel.start()
@@ -180,7 +184,8 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         storeError?.let { Text("Timer storage unavailable: ${it.message}", color = MaterialTheme.colorScheme.error) }
-        Text("Each minute of Focus adds one minute of Relax. Both timers keep running with the screen off.")
+        PresetContent(targets)
+        Text("Each minute of Focus adds one minute of Relax.")
         HorizontalDivider()
         Text("Relax access", style = MaterialTheme.typography.titleLarge)
         Text(when {
@@ -196,7 +201,6 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
             targets.loadInventory()
             picking = true
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Choose restricted apps") }
-        TextButton(onClick = openPresets, modifier = Modifier.heightIn(min = 48.dp)) { Text("Timed blocking presets →") }
         HorizontalDivider()
         RecentActivity(history)
         Spacer(Modifier.height(12.dp))
