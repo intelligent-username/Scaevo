@@ -8,4 +8,11 @@
     <string name="widget_refresh_description">Refresh usage</string>
     <string name="widget_focus">Focus</string>
     <string name="widget_budgets">Budgets</string>
+    <string name="widget_opening_title">Choose apps</string>
+    <string name="widget_opening_hint">Keep your selections or add apps used today.</string>
+    <string name="widget_choice_excluded">%1$s (excluded)</string>
+    <string name="widget_choice_unavailable">%1$s (unavailable)</string>
+    <string name="widget_remove_invalid">Uncheck excluded or unavailable apps before saving.</string>
+    <string name="widget_retry_choices">Retry</string>
+    <string name="widget_changed">The widget changed. Reopen it to edit the latest selection.</string>
 </resources>

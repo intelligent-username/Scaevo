@@ -38,6 +38,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private const val GRAPH_WEEKS = 8
+
 @Composable
 fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (ReportRange, String) -> Unit,
                     refreshRevision: Int = 0) {
@@ -66,11 +68,19 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
         if (next.start <= today && next.start.toEpochDay() >= 0)
             selected = if (next.end >= today) null else next.start.toEpochDay()
     }
+    val graphRange = remember(range, weekly, today) {
+        if (!weekly) range
+        else ReportRange(Period.Week, range.start.minusWeeks((GRAPH_WEEKS - 1).toLong()), minOf(today, range.end))
+    }
     var data by remember(range) { mutableStateOf<Report?>(null) }
+    var graphData by remember(graphRange) { mutableStateOf<Report?>(null) }
     var failed by remember(range) { mutableStateOf(false) }
-    LaunchedEffect(range, revision, refreshRevision, settings.revision) {
+    LaunchedEffect(range, graphRange, revision, refreshRevision, settings.revision) {
         failed = false
-        try { data = viewModel.load(range) }
+        try {
+            data = viewModel.load(range)
+            graphData = if (weekly) viewModel.load(graphRange) else null
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true; data = null }
         val midnight = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -99,8 +109,6 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     val period = if (live) "today" else if (weekly) "week" else "day"
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
         item {
-            Text("Explore your daily or weekly usage.", style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant)
             if (!connected) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text("Blocking disconnected · Check access", color = colors.error)
             }
@@ -137,7 +145,8 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (report.missing > 0) Text("${report.missing} missing or partial days", color = colors.primary)
                 Spacer(Modifier.height(16.dp))
-                UsageGraph(report, weekly)
+                if (weekly && graphData == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else UsageGraph((if (weekly) graphData else report) ?: report, weekly, appearance.weekStart)
                 Row(Modifier.padding(top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Most used", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     OutlinedTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,

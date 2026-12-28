@@ -13,7 +13,6 @@ import com.scaevo.focus.BankStore
 import com.scaevo.focus.CreditMergeResult
 import com.scaevo.focus.estimateCreditBalance
 import com.scaevo.focus.freshDestination
-import com.scaevo.focus.parseBackupCredit
 import com.scaevo.focus.requestedBackupCredit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -24,8 +23,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 import javax.inject.Inject
-
-private const val CREDIT_FIELD = "creditBalanceMs"
 
 data class ImportPreview(
     val days: Int, val hasCredit: Boolean, val importedCreditMs: Long?,
@@ -141,68 +138,27 @@ class LocalFiles @Inject constructor(
     }
 
     private fun parseBackup(uri: Uri): ParsedBackup {
-        val text = checkNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { input ->
-            val buffer = CharArray(8192)
-            buildString {
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    require(length + count <= 16_777_216) { "Backup exceeds 16 MiB" }
-                    append(buffer, 0, count)
-                }
-            }
+        val data = checkNotNull(context.contentResolver.openInputStream(uri)).use {
+            validateBackup(it, LocalDate.now().toEpochDay())
         }
-        val json = JSONObject(text)
-        require(json.getInt("scaevo") == 1) { "Unsupported backup version" }
-        val days = json.getJSONArray("days")
-        val today = LocalDate.now().toEpochDay()
-        val seen = mutableSetOf<Long>()
-        val hourly = mutableMapOf<Long, MutableMap<String, LongArray>>()
+        val hourly = mutableMapOf<Long, Map<String, LongArray>>()
         val partial = mutableSetOf<Long>()
         val blocks = mutableMapOf<Long, Int>()
-        val validated = (0 until days.length()).map { index ->
-            val day = days.getJSONObject(index)
-            val date = day.getLong("date")
-            require(date in 0L until today && seen.add(date))
-            val apps = day.getJSONArray("apps")
-            val keys = mutableSetOf<String>()
-            val records = (0 until apps.length()).map { n ->
-                val item = apps.getJSONArray(n)
-                val pkg = item.getString(0)
-                require(pkg.matches(Regex("[a-zA-Z0-9_.]+")) && pkg.length <= 255 && keys.add(pkg))
-                val ms = item.getLong(2)
-                val visits = item.getInt(3)
-                require(ms in 1L..90_000_000L && visits in 0..100_000)
-                item.optJSONArray(4)?.let { bins ->
-                    require(bins.length() == 24)
-                    val values = LongArray(24) { bins.getLong(it) }
-                    require(values.all { it in 0L..7_200_000L } && values.sum() == ms)
-                    hourly.getOrPut(date) { mutableMapOf() }[pkg] = values
-                }
-                DailyUsageStat(packageName = pkg, appLabel = item.getString(1).take(256),
-                    dateEpochDay = date, totalForegroundMs = ms, launchCount = visits)
+        val validated = data.days.map { day ->
+            val date = day.date
+            val hours = mutableMapOf<String, LongArray>()
+            val records = day.apps.map { row ->
+                row.bins?.let { hours[row.pkg] = it }
+                DailyUsageStat(packageName = row.pkg, appLabel = row.label,
+                    dateEpochDay = date, totalForegroundMs = row.ms, launchCount = row.visits)
             }
-            val total = records.sumOf { it.totalForegroundMs }
-            if (!day.has("unlocks")) partial.add(date)
-            val count = day.optInt("unlocks", 0)
-            if (day.has("blocks")) {
-                val interventions = day.getInt("blocks")
-                require(interventions in 0..100_000)
-                blocks[date] = interventions
-            }
-            require(total <= 90_000_000L && count in 0..100_000)
-            DailyDeviceSummary(dateEpochDay = date, totalScreenTimeMs = total, unlockCount = count) to records
+            if (hours.isNotEmpty()) hourly[date] = hours
+            if (day.unlocks == null) partial.add(date)
+            day.blocks?.let { blocks[date] = it }
+            DailyDeviceSummary(dateEpochDay = date, totalScreenTimeMs = day.apps.sumOf { it.ms },
+                unlockCount = day.unlocks ?: 0) to records
         }
-        val saved = json.getJSONObject("rules")
-        val values = saved.keys().asSequence().associateWith { saved.getString(it) }
-        val dark = if (json.has("dark")) json.getBoolean("dark") else null
-        val appearance = readBackupAppearance(json.optJSONObject("appearance"), dark)
-        val credit = try {
-            parseBackupCredit(json.has(CREDIT_FIELD), json.opt(CREDIT_FIELD))
-        } catch (failure: IllegalArgumentException) {
-            throw IllegalArgumentException("Invalid $CREDIT_FIELD: ${failure.message}", failure)
-        }
-        return ParsedBackup(validated, hourly, partial, blocks, values, appearance, credit)
+        return ParsedBackup(validated, hourly, partial, blocks, data.rules, data.appearance, data.credit)
     }
 
     private suspend fun restoreDays(parsed: ParsedBackup): Set<Long> {
@@ -234,18 +190,4 @@ class LocalFiles @Inject constructor(
         .put("mondayStart", value.mondayStart).put("showAppNames", value.showAppNames)
         .put("listCategories", value.listCategories)
 
-    private fun readBackupAppearance(json: JSONObject?, dark: Boolean?): Appearance {
-        val defaults = Appearance()
-        return Appearance(
-            palette = Palette.entries.firstOrNull { it.name == json?.optString("palette") } ?: defaults.palette,
-            graph = MainGraph.entries.firstOrNull { it.name == json?.optString("graph") } ?: defaults.graph,
-            density = DensityMode.entries.firstOrNull { it.name == json?.optString("density") } ?: defaults.density,
-            reducedMotion = json?.optBoolean("reducedMotion", defaults.reducedMotion) ?: defaults.reducedMotion,
-            weeklyLaunch = json?.optBoolean("weeklyLaunch", defaults.weeklyLaunch) ?: defaults.weeklyLaunch,
-            mondayStart = json?.optBoolean("mondayStart", defaults.mondayStart) ?: defaults.mondayStart,
-            mode = appearanceMode(json?.optString("mode"), dark),
-            showAppNames = json?.optBoolean("showAppNames", defaults.showAppNames) ?: defaults.showAppNames,
-            listCategories = json?.optBoolean("listCategories", defaults.listCategories) ?: defaults.listCategories
-        )
-    }
 }

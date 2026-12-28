@@ -32,8 +32,10 @@ class UsageRangeReader @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     suspend fun read(range: ReportRange, pkg: String? = null): List<ReportDay> =
+        read(range, pkg, LocalDate.now())
+
+    suspend fun read(range: ReportRange, pkg: String?, today: LocalDate): List<ReportDay> =
         withContext(Dispatchers.IO) {
-            val today = LocalDate.now()
             val end = minOf(range.end, today)
             if (end < range.start) return@withContext emptyList()
             val startKey = range.start.toEpochDay()

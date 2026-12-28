@@ -1,5 +1,116 @@
 package com.scaevo.blocking
 
+import com.scaevo.blocking.BlockSession.Surface
+
+internal data class Pane(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    fun intersect(other: Pane): Pane? = Pane(maxOf(left, other.left), maxOf(top, other.top),
+        minOf(right, other.right), minOf(bottom, other.bottom)).takeIf {
+        it.left < it.right && it.top < it.bottom
+    }
+}
+
+internal enum class WindowKind { App, Own, Ime, System }
+
+internal data class WindowIdentity(
+    val id: Int, val kind: WindowKind, val owner: String? = null,
+    val active: Boolean = false, val focused: Boolean = false,
+    val pip: Boolean = false, val bounds: Pane? = null, val rectangular: Boolean = true
+) {
+    val foreground get() = active || focused
+}
+
+internal fun secondaryDisplay(displayId: Int) = displayId > 0
+
+/** Keep a failed target gated even when a duplicate event arrives before its retry. */
+internal class CoverRecovery {
+    private var target: String? = null
+    private var failures = 0
+    var gated = false
+        private set
+
+    fun select(pkg: String?) {
+        if (target == pkg) return
+        target = pkg
+        drawn()
+    }
+
+    fun drawn() {
+        failures = 0
+        gated = false
+    }
+
+    fun failed(): Long? {
+        gated = true
+        return when (++failures) {
+            1 -> 100L
+            2 -> 300L
+            3 -> 1_000L
+            else -> null
+        }
+    }
+
+    fun resume() {
+        if (failures <= 3) gated = false
+    }
+}
+
+internal class CoverAttachment<T : Any> {
+    var current: T? = null
+        private set
+
+    fun install(view: T) {
+        check(current == null)
+        current = view
+    }
+
+    fun release(view: T): Boolean {
+        if (current !== view) return false
+        current = null
+        return true
+    }
+}
+
+/** Only disjoint, rectangular panes with a live focus owner can take a scoped cover. */
+internal fun resolveSurface(
+    windows: List<WindowIdentity>, essential: Set<String>, area: Pane?,
+    eventId: Int? = null, eventOwner: String? = null
+): Surface {
+    val source = windows.singleOrNull { it.id == eventId }
+    val apps = windows.filter { it.kind == WindowKind.App }
+    if (windows.any { it.foreground && (it.kind == WindowKind.System ||
+            it.kind == WindowKind.App && it.owner in essential) }) return Surface.Essential
+    if (source?.kind == WindowKind.Own) return Surface.Overlay
+    if (source?.kind == WindowKind.Ime) return Surface.Ime
+    if (eventOwner in essential) return Surface.Essential
+    if (apps.isEmpty() || apps.any { it.pip || it.owner.isNullOrBlank() }) return Surface.Unknown
+    val owners = apps.filter { it.foreground }.map { it.owner }.distinct()
+    val ownFocus = windows.any { it.kind == WindowKind.Own && it.foreground }
+    val owner = owners.singleOrNull() ?: apps.map { it.owner }.distinct().singleOrNull()
+        ?.takeIf { owners.isEmpty() && ownFocus } ?: return Surface.Unknown
+    if (owner in essential) return Surface.Essential
+    if (eventId != null && (source?.kind != WindowKind.App || source.owner != owner) ||
+        eventOwner != null && eventOwner != owner) return Surface.Unknown
+    return resolvePane(windows, apps, owner, area)
+}
+
+private fun resolvePane(
+    windows: List<WindowIdentity>, apps: List<WindowIdentity>, owner: String, area: Pane?
+): Surface {
+    val owned = apps.filter { it.owner == owner }
+    if (area == null) return if (owned.size == apps.size) Surface.App(owner) else Surface.Unknown
+    val panes = owned.map { it.bounds?.intersect(area) ?: return Surface.Unknown }
+    val pane = panes.firstOrNull { candidate -> panes.all { candidate.intersect(it) == it } }
+        ?: return Surface.Unknown
+    if (owned.none { it.rectangular && it.bounds?.intersect(area) == pane }) return Surface.Unknown
+    if (windows.any {
+            (it.kind == WindowKind.System || it.kind == WindowKind.App && it.owner != owner) &&
+                (it.bounds == null || it.bounds.intersect(pane) != null)
+        }) return Surface.Unknown
+    if (owned.size == apps.size && pane == area) return Surface.App(owner)
+    if (owned.none { it.focused }) return Surface.Unknown
+    return Surface.App(owner, pane)
+}
+
 /** Create a new session with a distinct connection number on each service bind. */
 internal data class BlockSession(
     val connection: Long,
@@ -23,7 +134,7 @@ internal data class BlockSession(
     }
 
     sealed interface Surface {
-        data class App(val packageName: String) : Surface
+        data class App(val packageName: String, val pane: Pane? = null) : Surface
         object Overlay : Surface
         object Ime : Surface
         object Essential : Surface

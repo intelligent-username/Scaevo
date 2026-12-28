@@ -1,8 +1,52 @@
 package com.scaevo.ui.report
 
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+
+private fun sample(date: LocalDate, amount: Long, cutoff: Int = 24) =
+    Observation(date, mapOf("read" to amount * 24), mapOf("read" to LongArray(24) { amount }), true, cutoff)
+
+private fun checkTransition(zone: ZoneId, date: LocalDate) {
+    val normal = date.minusDays(7)
+    for ((current, previous) in listOf(date to normal, normal to date)) {
+        val first = sample(current, 5)
+        val second = sample(previous, 2)
+        for ((a, b) in listOf(first.copy(cutoffHour = 12) to second, first to second.copy(cutoffHour = 12))) {
+            val partial = analyze(listOf(a), listOf(b), zone)
+            check(partial.comparedDays == 0 && partial.deltas.isEmpty() && partial.matchedCutoff == null)
+            check(partial.before.isEmpty() && partial.after.isEmpty())
+            check(partial.hourlyDays == if (a.cutoffHour == 24) 1 else 0)
+        }
+        val full = analyze(listOf(first), listOf(second), zone)
+        check(full.comparedDays == 1 && full.deltas["read"] == 72L && full.matchedCutoff == null)
+        val mixed = analyze(listOf(first.copy(cutoffHour = 12), sample(current.plusDays(1), 3)),
+            listOf(second, sample(previous.plusDays(1), 2)), zone)
+        check(mixed.comparedDays == 1 && mixed.deltas["read"] == 24L && mixed.matchedCutoff == null)
+    }
+}
+
+private fun checkZones() {
+    val newYork = ZoneId.of("America/New_York")
+    val lordHowe = ZoneId.of("Australia/Lord_Howe")
+    checkTransition(newYork, LocalDate.of(2026, 3, 8))
+    checkTransition(newYork, LocalDate.of(2026, 11, 1))
+    checkTransition(lordHowe, LocalDate.of(2026, 4, 5))
+    checkTransition(lordHowe, LocalDate.of(2026, 10, 4))
+
+    val instant = Instant.parse("2026-03-09T02:30:00Z")
+    val utc = instant.atZone(ZoneId.of("UTC"))
+    val local = instant.atZone(newYork)
+    check(utc.toLocalDate() == LocalDate.of(2026, 3, 9) && utc.hour == 2)
+    check(local.toLocalDate() == LocalDate.of(2026, 3, 8) && local.hour == 22)
+    val prior = listOf(sample(LocalDate.of(2026, 3, 1), 2))
+    val matched = analyze(listOf(sample(utc.toLocalDate(), 5, utc.hour)), prior, utc.zone)
+    check(matched.comparedDays == 1 && matched.deltas["read"] == 6L && matched.matchedCutoff == 2)
+    check(analyze(listOf(sample(local.toLocalDate(), 5, local.hour)), prior, local.zone).comparedDays == 0)
+}
 
 fun main() {
+    checkZones()
     val date = LocalDate.of(2026, 12, 23)
     fun day(d: LocalDate, first: Long, second: Long, hour: Int = 24) =
         Observation(d, mapOf("read" to first + second),
@@ -37,5 +81,5 @@ fun main() {
     val categories = mix.composition(mapOf("a1" to "@work", "new" to "@work"))
     check(categories == listOf(ComparisonPart("@work", 1L, 62L), ComparisonPart("", 77L, 0L)))
     check(categories.sumOf { it.after - it.before } == mix.deltas.values.sum())
-    println("PASS: matched hours, missing evidence, peak and night usage, old dates, stacked comparisons")
+    println("PASS: transition days, zones, matched hours, missing evidence, peak and night usage, old dates, stacked comparisons")
 }

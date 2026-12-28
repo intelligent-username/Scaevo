@@ -21,12 +21,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -66,6 +68,8 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
     }
     val state by viewModel.display.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val yearFocusMs by viewModel.yearFocusMs.collectAsStateWithLifecycle()
+    val range by viewModel.range.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val storeError by viewModel.storeError.collectAsStateWithLifecycle()
     val rules by targets.settings.collectAsStateWithLifecycle()
@@ -148,16 +152,17 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
         })
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(when {
                 state.completed -> "Relax complete"
                 state.running -> if (focus) "Building time" else "Time remaining"
                 state.sessionMs > 0 -> "Paused"
                 else -> if (focus) "Ready to focus" else "Ready to relax"
-            }, style = MaterialTheme.typography.titleMedium)
+            }, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium)
             if (focus && !state.running && state.sessionMs > 0) TextButton(
                 onClick = { viewModel.action(BankAction.Bank) },
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.align(Alignment.CenterEnd).heightIn(min = 48.dp)
             ) { Text("Bank") }
         }
         val time = duration(if (focus) state.sessionMs else state.balanceMs + 999)
@@ -202,7 +207,7 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
             picking = true
         }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Choose restricted apps") }
         HorizontalDivider()
-        RecentActivity(history)
+        RecentActivity(history, yearFocusMs, range) { viewModel.selectRange(it) }
         Spacer(Modifier.height(12.dp))
     }
     if (picking) {
@@ -224,36 +229,81 @@ fun FocusScreen(viewModel: FocusViewModel, targets: BlocklistViewModel, back: ()
 }
 
 @Composable
-private fun RecentActivity(history: Map<LocalDate, BankDay>) {
+private fun RecentActivity(history: Map<LocalDate, BankDay>, yearFocusMs: Long,
+                           range: FocusRange, onRange: (FocusRange) -> Unit) {
     val days = history.toSortedMap().toList()
     val maxTotal = days.maxOfOrNull { it.second.focusMs + it.second.relaxMs } ?: 0L
     val focusColor = MaterialTheme.colorScheme.primary
     val relaxColor = seriesColor("@autoFinance")
-    Text("Recent activity", style = MaterialTheme.typography.titleLarge)
-    if (days.isEmpty() || maxTotal <= 0L) {
-        Text("No recorded days yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        return
+    val yearMinutes = yearFocusMs / 60_000
+    val yearLabel = if (yearMinutes >= 180) "${yearMinutes / 60}h ${yearMinutes % 60}m of focus this year"
+        else "$yearMinutes minutes of focus this year"
+    var menu by remember { mutableStateOf(false) }
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Text("Recent Activity", style = MaterialTheme.typography.titleLarge)
+            Text(yearLabel, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+        }
+    ) { measurables, constraints ->
+        val title = measurables[0].measure(constraints.copy(minWidth = 0))
+        val stat = measurables[1].measure(constraints.copy(minWidth = 0))
+        val gap = 8.dp.roundToPx()
+        val inline = title.width + gap + stat.width <= constraints.maxWidth
+        val height = if (inline) maxOf(title.height, stat.height) else title.height + stat.height
+        layout(constraints.maxWidth, height) {
+            title.placeRelative(0, if (inline) (height - title.height) / 2 else 0)
+            val x = constraints.maxWidth - stat.width
+            val y = if (inline) (height - stat.height) / 2 else title.height
+            stat.placeRelative(x, y)
+        }
     }
     val locale = Locale.getDefault()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(if (days.size == 1) "Today" else "Last ${days.size} days",
-            modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.weight(1f)) {
+            TextButton(onClick = { menu = true }, contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("${range.label} ▾", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                FocusRange.entries.forEach { option ->
+                    DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                        menu = false
+                        onRange(option)
+                    })
+                }
+            }
+        }
         LegendDot(focusColor, "Focus")
         LegendDot(relaxColor, "Relax")
     }
-    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+    if (days.isEmpty() || maxTotal <= 0L) {
+        Text("No recorded days in this range.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val gap = when {
+        days.size <= 7 -> 4.dp
+        days.size <= 30 -> 2.dp
+        else -> 1.dp
+    }
+    val labelStep = (days.size + 5) / 6
+    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(gap),
         verticalAlignment = Alignment.Bottom) {
-        days.forEach { (date, day) ->
-            val label = date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, locale)
+        days.forEachIndexed { index, (date, day) ->
+            val short = date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, locale)
+            val label = if (days.size <= 14) short else "${date.monthValue}/${date.dayOfMonth}"
+            val showLabel = days.size <= 14 || index % labelStep == 0 || index == days.lastIndex
             val today = date == LocalDate.now()
             Column(Modifier.weight(1f).fillMaxHeight().clearAndSetSemantics {
-                contentDescription = "$label: Focus ${formatDuration(day.focusMs)}, " +
+                contentDescription = "$date: Focus ${formatDuration(day.focusMs)}, " +
                     "Relax ${formatDuration(day.relaxMs)}"
             }, horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Bottom) {
-                Column(Modifier.height(100.dp).width(20.dp), verticalArrangement = Arrangement.Bottom) {
+                Column(Modifier.height(100.dp).widthIn(max = 20.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.Bottom) {
                     if (day.relaxMs > 0) Box(Modifier.fillMaxWidth()
                         .height((96f * day.relaxMs.toFloat() / maxTotal.toFloat()).coerceAtLeast(2f).dp)
                         .background(relaxColor, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
@@ -265,7 +315,7 @@ private fun RecentActivity(history: Map<LocalDate, BankDay>) {
                             bottomStart = 4.dp, bottomEnd = 4.dp)))
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(label, style = MaterialTheme.typography.labelSmall,
+                Text(if (showLabel) label else " ", style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (today) FontWeight.Bold else FontWeight.Normal,
                     color = if (today) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)

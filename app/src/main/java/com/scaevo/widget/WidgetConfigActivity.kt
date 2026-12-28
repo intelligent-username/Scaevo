@@ -34,21 +34,28 @@ import com.scaevo.worker.WidgetRefreshWorker
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-private data class TargetChoice(val id: String, val label: String)
+private const val ORIGINAL = "widget.original"
+private const val DRAFT = "widget.draft"
+private const val TARGET = "widget.target"
 
 @AndroidEntryPoint
 class WidgetConfigActivity : ComponentActivity() {
     @Inject lateinit var rules: RuleStore
     @Inject lateinit var usage: UsageRepository
     @Inject lateinit var settings: UserSettingsRepository
-    private var choices by mutableStateOf<List<TargetChoice>?>(null)
-    private var message by mutableIntStateOf(R.string.widget_config_loading)
+    private lateinit var original: Set<String>
+    private var choices by mutableStateOf<List<TargetChoice>>(emptyList())
+    private var loadError by mutableStateOf<Int?>(null)
+    private var loading by mutableStateOf(false)
     private var selected by mutableStateOf<Set<String>>(emptySet())
     private var fromWidget by mutableStateOf(false)
     private var saving by mutableStateOf(false)
-    private var saveError by mutableStateOf(false)
+    private var saveError by mutableStateOf<Int?>(null)
+    private var generation = 0L
     private var widgetId = AppWidgetManager.INVALID_APPWIDGET_ID
     private lateinit var type: WidgetTarget
 
@@ -65,42 +72,78 @@ class WidgetConfigActivity : ComponentActivity() {
             finish()
             return
         }
-        selected = if (type == WidgetTarget.Opening) WidgetConfigStore(this).getSet(type, widgetId)
-            else WidgetConfigStore(this).get(type, widgetId)?.let { setOf(it) }.orEmpty()
+        if (savedInstanceState?.getString(TARGET)?.let { it != type.name } == true) {
+            finish()
+            return
+        }
+        original = savedInstanceState?.getStringArray(ORIGINAL)?.toSet()
+            ?: WidgetConfigStore(this).getSet(type, widgetId)
+        selected = savedInstanceState?.getStringArray(DRAFT)?.toSet() ?: original
         setContent {
             val appearance by settings.appearance.collectAsState()
             AppTheme(appearance.mode.isDark(isSystemInDarkTheme()), appearance) { picker() }
         }
-        lifecycleScope.launch { loadChoices() }
+        reload(commit = false)
     }
 
-    private suspend fun loadChoices() {
-        try {
-            val policy = rules.refresh()
-            val options = if (type == WidgetTarget.Budget) {
-                policy.policy().limits.keys.mapNotNull { id ->
-                    val label = if (id.startsWith("@")) policy.names[id] else appLabel(id)
-                    label?.let { TargetChoice(id, it) }
+    override fun onSaveInstanceState(outState: Bundle) {
+        if (::original.isInitialized) {
+            outState.putString(TARGET, type.name)
+            outState.putStringArray(ORIGINAL, original.toTypedArray())
+            outState.putStringArray(DRAFT, selected.toTypedArray())
+        }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun reload(commit: Boolean) {
+        if (loading || saving || isFinishing || isDestroyed) return
+        val request = SelectionRequest(++generation, original, selected.toSet(), type == WidgetTarget.Budget)
+        loading = true
+        saving = commit
+        loadError = null
+        saveError = null
+        lifecycleScope.launch {
+            try {
+                loadChoices(request)
+                if (commit && generation == request.generation && !isFinishing && !isDestroyed &&
+                    !isChangingConfigurations && loadError == null && selected == request.draft) {
+                    saveConfirmed(request)
                 }
-            } else {
-                val day = usage.readDay()
-                if (day == null) {
-                    message = R.string.widget_config_access
-                    choices = emptyList()
-                    return
+            } finally {
+                if (generation == request.generation) {
+                    loading = false
+                    saving = false
                 }
-                day.apps.filter { it.totalForegroundMs > 0 && it.packageName !in policy.policy().excluded }
-                    .map { TargetChoice(it.packageName, it.appLabel) }
             }
-            choices = options.sortedWith(compareBy<TargetChoice> { !it.id.startsWith("@") }
-                .thenBy { it.label.lowercase() })
-            message = R.string.widget_config_empty
+        }
+    }
+
+    private suspend fun readChoices(draft: Set<String>): List<TargetChoice>? = withContext(Dispatchers.IO) {
+        val options = if (type == WidgetTarget.Budget) {
+            val policy = rules.refresh()
+            policy.policy().limits.keys.mapNotNull { id ->
+                val label = if (id.startsWith("@")) policy.names[id] else appLabel(id)
+                label?.let { TargetChoice(id, it) }
+            }
+        } else {
+            val day = usage.readDay() ?: return@withContext null
+            val used = day.apps.filter { it.totalForegroundMs > 0 }.map { it.packageName }.toSet()
+            openingChoices(used, original, draft, rules.state.value.policy().excluded, ::appLabel)
+        }
+        options.sortedWith(compareBy<TargetChoice> { !it.id.startsWith("@") }.thenBy { it.label.lowercase() })
+    }
+
+    private suspend fun loadChoices(request: SelectionRequest) {
+        try {
+            val options = readChoices(request.draft)
+            if (request.generation != generation) return
+            if (options == null) loadError = R.string.widget_config_access
+            else choices = options
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
             Log.w("WidgetConfig", "Unable to load widget choices", failure)
-            message = R.string.widget_config_error
-            choices = emptyList()
+            if (request.generation == generation) loadError = R.string.widget_config_error
         }
     }
 
@@ -109,32 +152,29 @@ class WidgetConfigActivity : ComponentActivity() {
     } catch (_: PackageManager.NameNotFoundException) { null }
 
     private fun save() {
-        if (saving) return
-        saving = true
-        saveError = false
-        lifecycleScope.launch {
-            try {
-                loadChoices()
-                saveConfirmed()
-            } finally {
-                saving = false
-            }
-        }
+        if (loadError == null && validateSelection(selected, choices, type == WidgetTarget.Budget))
+            reload(commit = true)
     }
 
-    private fun saveConfirmed() {
-        val options = choices.orEmpty()
-        val chosen = selected.filter { value -> options.any { it.id == value } }.toSet()
-        if (chosen.isEmpty()) return
-        if (type == WidgetTarget.Budget && chosen.size != 1) return
-        if (widgetTarget(this, widgetId) != type) return
+    private fun saveConfirmed(request: SelectionRequest) {
         try {
             val store = WidgetConfigStore(this)
-            if (type == WidgetTarget.Budget) store.put(type, widgetId, chosen.first())
-            else store.putSet(type, widgetId, chosen)
+            val sameWidget = widgetTarget(this, widgetId) == type
+            val stored = store.getSet(type, widgetId)
+            val policy = rules.state.value.policy()
+            val eligible = if (request.budget) policy.limits.keys.containsAll(request.draft)
+                else request.draft.none { it in policy.excluded }
+            if (!request.canCommit(generation, choices, sameWidget, stored, eligible)) {
+                if (!sameWidget || stored != original) saveError = R.string.widget_changed
+                else if (request.budget || validateSelection(request.draft, choices, false))
+                    loadError = R.string.widget_config_error
+                return
+            }
+            if (request.budget) store.put(type, widgetId, request.draft.single())
+            else store.putSet(type, widgetId, request.draft)
         } catch (failure: Exception) {
             Log.w("WidgetConfig", "Unable to save widget choice", failure)
-            saveError = true
+            saveError = R.string.widget_b_save_error
             return
         }
         setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId))
@@ -156,51 +196,77 @@ class WidgetConfigActivity : ComponentActivity() {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 20.dp)) {
                 Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(if (type == WidgetTarget.Budget) R.string.widget_config_budget
-                        else R.string.widget_config_opening),
-                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                    if (type == WidgetTarget.Opening && fromWidget) {
-                        IconButton(onClick = ::openHome) {
-                            Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.widget_config_home))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(stringResource(if (type == WidgetTarget.Budget) R.string.widget_b_config_budget_hint
-                    else R.string.widget_b_config_opening_hint), style = MaterialTheme.typography.bodyMedium)
+                pickerHeader()
                 Spacer(Modifier.height(16.dp))
-                val options = choices
-                if (options.isNullOrEmpty()) Text(stringResource(message), Modifier.weight(1f).padding(top = 12.dp))
-                else LazyColumn(Modifier.weight(1f)) {
-                    items(options, key = { it.id }) { choice ->
-                        val checked = choice.id in selected
-                        Surface(shape = RoundedCornerShape(12.dp),
-                            color = if (checked) MaterialTheme.colorScheme.secondaryContainer
-                                else MaterialTheme.colorScheme.surface) {
-                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .clickable(enabled = !saving) {
-                                    selected = if (type == WidgetTarget.Budget) setOf(choice.id)
-                                    else if (checked) selected - choice.id else selected + choice.id
-                                },
-                                verticalAlignment = Alignment.CenterVertically) {
-                                if (type == WidgetTarget.Budget) RadioButton(checked, onClick = null)
-                                else Checkbox(checked, onCheckedChange = null)
-                                Text(choice.label, Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 8.dp))
-                            }
-                        }
-                    }
+                pickerStatus()
+                LazyColumn(Modifier.weight(1f)) {
+                    items(choices, key = { it.id }) { choice -> choiceRow(choice) }
                 }
-                if (saveError) Text(stringResource(R.string.widget_b_save_error), color = MaterialTheme.colorScheme.error)
+                saveError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { finish() }, enabled = !saving) { Text(stringResource(R.string.widget_config_cancel)) }
                     Button(onClick = ::save,
-                        enabled = !saving && options?.any { it.id in selected } == true) {
+                        enabled = !saving && !loading && loadError == null && saveError != R.string.widget_changed &&
+                            validateSelection(selected, choices, type == WidgetTarget.Budget)) {
                         Text(stringResource(R.string.widget_config_save))
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun pickerHeader() {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(if (type == WidgetTarget.Budget) R.string.widget_config_budget
+                else R.string.widget_opening_title),
+                modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            if (type == WidgetTarget.Opening && fromWidget) {
+                IconButton(onClick = ::openHome, enabled = !saving) {
+                    Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.widget_config_home))
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(if (type == WidgetTarget.Budget) R.string.widget_b_config_budget_hint
+            else R.string.widget_opening_hint), style = MaterialTheme.typography.bodyMedium)
+    }
+
+    @Composable
+    private fun pickerStatus() {
+        val error = loadError
+        when {
+            loading -> Text(stringResource(R.string.widget_config_loading))
+            error != null -> {
+                Text(stringResource(error))
+                TextButton(onClick = { reload(commit = false) }) { Text(stringResource(R.string.widget_retry_choices)) }
+            }
+            choices.isEmpty() -> Text(stringResource(R.string.widget_config_empty))
+            choices.any { it.removalOnly != null && it.id in selected } ->
+                Text(stringResource(R.string.widget_remove_invalid), color = MaterialTheme.colorScheme.error)
+        }
+    }
+
+    @Composable
+    private fun choiceRow(choice: TargetChoice) {
+        val checked = choice.id in selected
+        val enabled = !saving && !loading && loadError == null && (checked || choice.removalOnly == null)
+        val label = when (choice.removalOnly) {
+            RemovalReason.Excluded -> stringResource(R.string.widget_choice_excluded, choice.id)
+            RemovalReason.Unavailable -> stringResource(R.string.widget_choice_unavailable, choice.id)
+            null -> choice.label
+        }
+        Surface(shape = RoundedCornerShape(12.dp),
+            color = if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled) {
+                if (loading || saving || loadError != null) return@clickable
+                selected = if (type == WidgetTarget.Budget) setOf(choice.id)
+                else if (checked) selected - choice.id else selected + choice.id
+            }, verticalAlignment = Alignment.CenterVertically) {
+                if (type == WidgetTarget.Budget) RadioButton(checked, onClick = null, enabled = enabled)
+                else Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                Text(label, Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 8.dp))
             }
         }
     }

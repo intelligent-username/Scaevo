@@ -18,6 +18,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+enum class FocusRange(val label: String, val days: Int, val offsetDays: Int) {
+    Last7("Last 7 days", 7, 0),
+    PreviousWeek("Previous week", 7, 7),
+    Last30("Last 30 days", 30, 0),
+    PreviousMonth("Previous month", 30, 30),
+    Last90("Last 90 days", 90, 0),
+    ThisYear("This year", 0, 0);
+
+    /** Inclusive date bounds for this range; never reaches past today. */
+    fun bounds(today: LocalDate): Pair<LocalDate, LocalDate> {
+        if (days == 0) return today.withDayOfYear(1) to today
+        val through = today.minusDays(offsetDays.toLong().coerceAtLeast(0L)).coerceAtMost(today)
+        return through.minusDays((days - 1).toLong().coerceAtLeast(0L)) to through
+    }
+}
+
 @HiltViewModel
 class FocusViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -25,6 +41,8 @@ class FocusViewModel @Inject constructor(
 ) : ViewModel() {
     val display = MutableStateFlow(bank.projected())
     val history = MutableStateFlow<Map<LocalDate, BankDay>>(emptyMap())
+    val yearFocusMs = MutableStateFlow(0L)
+    val range = MutableStateFlow(FocusRange.Last7)
     val error = MutableStateFlow<String?>(null)
     val storeError = bank.error
 
@@ -42,7 +60,9 @@ class FocusViewModel @Inject constructor(
     private suspend fun refresh() {
         try {
             val today = LocalDate.now()
-            history.value = bank.history(today.minusDays(6), today)
+            val (from, through) = range.value.bounds(today)
+            history.value = bank.history(from, through)
+            yearFocusMs.value = bank.history(today.withDayOfYear(1), today).values.sumOf { it.focusMs }
             display.value = bank.dispatch(BankAction.Sync)
             BankAlerts.complete(context, bank)
         } catch (cancel: CancellationException) {
@@ -50,6 +70,12 @@ class FocusViewModel @Inject constructor(
         } catch (failure: Exception) {
             error.value = failure.message ?: "Could not load the timer."
         }
+    }
+
+    fun selectRange(value: FocusRange) {
+        if (range.value == value) return
+        range.value = value
+        viewModelScope.launch { refresh() }
     }
 
     fun start() {

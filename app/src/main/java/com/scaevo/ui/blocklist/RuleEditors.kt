@@ -2,9 +2,9 @@ package com.scaevo.ui.blocklist
 
 import android.app.TimePickerDialog
 import android.text.format.DateFormat
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -66,7 +66,6 @@ internal fun RuleEditor(
             else (preset?.minutes ?: initial?.takeIf { it > 0 } ?: 30).toString())
     }
     var excluded by rememberSaveable(editor) { mutableStateOf(id in policy.excluded) }
-    var group by rememberSaveable(editor) { mutableStateOf(policy.categories[id]) }
     var selected by rememberSaveable(editor) {
         mutableStateOf(preset?.targets?.toList() ?: listOfNotNull(schedule?.target))
     }
@@ -165,12 +164,6 @@ internal fun RuleEditor(
                         Text("Exclude from reports and timed budgets", Modifier.weight(1f))
                         Switch(excluded, { excluded = it }, Modifier.semantics { contentDescription = "Exclude from reports and budgets" })
                     }
-                    Text("Category", style = MaterialTheme.typography.titleSmall)
-                    (mapOf("" to "Unassigned") + settings.names).forEach { (key, label) ->
-                        Choice(label, group.orEmpty() == key, key, settings.icons[key]) {
-                            group = key.takeIf { it.isNotEmpty() }
-                        }
-                    }
                 }
                 if (window) {
                     if (LocalDensity.current.fontScale > 1.4f) {
@@ -218,9 +211,8 @@ internal fun RuleEditor(
                     else -> {
                         val cap = when (mode) { "None" -> null; "Block" -> "0"; else -> minutes.toInt().toString() }
                         if (cap != initial?.toString()) edits[editor] = cap
-                        if (!id.startsWith("@")) {
-                            if (group != policy.categories[id]) edits["category:$id"] = group
-                            if (excluded != (id in policy.excluded)) edits["exclude:$id"] = if (excluded) "1" else null
+                        if (!id.startsWith("@") && excluded != (id in policy.excluded)) {
+                            edits["exclude:$id"] = if (excluded) "1" else null
                         }
                     }
                 }
@@ -254,16 +246,6 @@ private fun memberEdits(id: String, apps: Map<String, String>, categories: Map<S
         val next = if (pkg in selected) id else if (old == id) null else old
         if (next != old) "category:$pkg" to next else null
     }.toMap()
-
-@Composable
-private fun Choice(label: String, selected: Boolean, id: String, symbol: String?, select: () -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(selected, role = Role.Checkbox) { select() }.heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(selected, null)
-        if (symbol != null) CategoryIcon(symbol, Modifier.padding(start = 12.dp), seriesColor(id))
-        Text(label, Modifier.padding(start = 12.dp))
-    }
-}
 
 private val dayPresets = mapOf("Weekdays" to (1..5).toList(), "Weekend" to listOf(6, 7), "Every day" to (1..7).toList())
 

@@ -41,8 +41,12 @@ import com.scaevo.ui.theme.rememberChartColors
 import com.scaevo.data.settings.DensityMode
 import com.scaevo.data.settings.MainGraph
 import com.scaevo.ui.report.Report
+import com.scaevo.ui.report.ReportDay
+import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
@@ -128,7 +132,7 @@ private fun chartDetails(index: Int, labels: List<String>, weekly: Boolean, hour
 }
 
 @Composable
-fun UsageGraph(data: Report, weekly: Boolean) {
+fun UsageGraph(data: Report, weekly: Boolean, weekStart: DayOfWeek = DayOfWeek.SUNDAY) {
     val appearance = LocalAppearance.current
     val colors = MaterialTheme.colorScheme
     val day = data.days.singleOrNull()
@@ -148,17 +152,68 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         Text(if (data.missing == data.days.size) "No recorded usage data" else "No tracked time", color = colors.onSurfaceVariant)
         return
     }
+    val weekBuckets = remember(data, weekly, weekStart) {
+        if (!weekly) emptyMap()
+        else data.days.groupBy { it.date.with(TemporalAdjusters.previousOrSame(weekStart)) }.toSortedMap()
+    }
+    val weekKeys = weekBuckets.keys.toList()
+    val weekDays = weekBuckets.values.toList()
+    val weekLabels = remember(weekKeys) {
+        val format = DateTimeFormatter.ofPattern("d MMM")
+        weekKeys.map { format.format(it) }
+    }
+    val weeklyValues = remember(weekBuckets, groups, data) {
+        val result = groups.keys.associateWith { LongArray(weekKeys.size) }
+        weekDays.forEachIndexed { i, days ->
+            days.forEach { record ->
+                for (app in record.apps) {
+                    val category = if (data.settings.names.isEmpty()) app.packageName.takeIf { it in result }
+                        else data.policy.categories[app.packageName]?.takeIf { it in result }
+                    val bucket = result[category.orEmpty()] ?: continue
+                    bucket[i] += app.totalForegroundMs
+                }
+            }
+        }
+        result
+    }
+    val weekTotals = remember(weeklyValues, weekKeys) {
+        LongArray(weekKeys.size) { i -> weeklyValues.values.sumOf { it[i] } }
+    }
+    val currentWeekStart = LocalDate.now().with(TemporalAdjusters.previousOrSame(weekStart))
+    val weekMissing = remember(weekDays, weekTotals, currentWeekStart) {
+        weekDays.indices.filter { i ->
+            weekKeys[i] != currentWeekStart && weekTotals[i] == 0L &&
+                weekDays[i].isNotEmpty() && weekDays[i].all { it.unlocks == null }
+        }.toSet()
+    }
+    val weekRingColors = rememberChartColors(if (weekly) weekKeys.map { "week:$it" } else emptyList())
+    val weekNames = remember(weekKeys, currentWeekStart) {
+        val format = DateTimeFormatter.ofPattern("d MMM")
+        weekKeys.associateWith { start ->
+            when (start) {
+                currentWeekStart -> "This week"
+                currentWeekStart.minusWeeks(1) -> "Last week"
+                else -> format.format(start)
+            }
+        }
+    }
     if (appearance.graph == MainGraph.Ring) {
-        val slices = remember(groups, names, groupColors, data.settings.icons) {
-            groups.map { (id, apps) ->
+        val slices = remember(weekly, groups, names, groupColors, data.settings.icons, weekKeys, weekTotals, weekRingColors, weekNames, weekLabels) {
+            if (weekly) weekKeys.mapIndexed { index, start ->
+                HourSeries(weekNames[start] ?: weekLabels[index], longArrayOf(weekTotals[index]),
+                    weekRingColors["week:$start"] ?: colors.primary)
+            }.filter { it.values[0] > 0L } else groups.map { (id, apps) ->
                 HourSeries(names[id] ?: "Other", longArrayOf(apps.sumOf { it.totalForegroundMs }),
                     groupColors[id] ?: colors.primary, data.settings.icons[id])
             }.filter { it.values[0] > 0L }.sortedByDescending { it.values[0] }
         }
-        var sliceIndex by remember(data) { mutableIntStateOf(0) }
+        var sliceIndex by remember(data, weekly) {
+            mutableIntStateOf(if (weekly) (slices.size - 1).coerceAtLeast(0) else 0)
+        }
         if (sliceIndex !in slices.indices) sliceIndex = 0
+        val ringTotal = slices.sumOf { it.values[0] }.coerceAtLeast(1L)
         fun share(group: HourSeries): String {
-            val percent = 100.0 * group.values[0] / data.total
+            val percent = 100.0 * group.values[0] / ringTotal
             return when {
                 percent < 1 -> "<1%"
                 percent > 99 && slices.size > 1 -> ">99%"
@@ -183,7 +238,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         )
         BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             val widthPx = with(density) { maxWidth.toPx() }
-            val plan = remember(slices, data.total, widthPx, density.density, density.fontScale, calloutNameStyle, calloutShareStyle) {
+            val plan = remember(slices, ringTotal, widthPx, density.density, density.fontScale, calloutNameStyle, calloutShareStyle) {
                 val outerDiameter = minOf(widthPx * 0.50f, with(density) { 184.dp.toPx() })
                 val stroke = (outerDiameter * 0.20f).coerceIn(with(density) { 26.dp.toPx() }, with(density) { 38.dp.toPx() })
                 val selectedExtra = with(density) { 5.dp.toPx() }
@@ -202,7 +257,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                 val callouts = mutableListOf<RingCallout>()
                 var start = -90f
                 slices.forEachIndexed { index, slice ->
-                    val angle = 360f * slice.values[0] / data.total
+                    val angle = 360f * slice.values[0] / ringTotal
                     val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
                     val usableSweep = (angle - gap).coerceAtLeast(0f)
                     val midDeg = if (angle >= 359.5f) 270f else ((start + usableSweep / 2f) % 360f + 360f) % 360f
@@ -342,7 +397,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
             val bendGap = with(density) { 4.dp.toPx() }
             val baselineOffset = -(insidePaint.fontMetrics.ascent + insidePaint.fontMetrics.descent) / 2f
             ChartTouchArea(data, Modifier.fillMaxWidth().height(canvasHeight), hit = { point, _ ->
-                ringHit(point, plan, slices, data.total)?.let { index ->
+                ringHit(point, plan, slices, ringTotal)?.let { index ->
                     sliceIndex = index
                     val slice = slices[index]
                     "${slice.label}\n${formatDuration(slice.values[0])} · ${share(slice)}"
@@ -357,7 +412,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
                     val oval = RectF(inset.x, inset.y, inset.x + bounds.width, inset.y + bounds.height)
                     var start = -90f
                     for ((index, slice) in slices.withIndex()) {
-                        val angle = 360f * slice.values[0] / data.total
+                        val angle = 360f * slice.values[0] / ringTotal
                         val gap = if (slices.size == 1) 0f else minOf(1.8f, angle * .1f)
                         val stroke = plan.stroke + if (index == sliceIndex) plan.selectedExtra else 0f
                         drawArc(slice.color, start, angle - gap, false, inset, bounds, style = Stroke(stroke))
@@ -455,29 +510,28 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         Text("Hourly data unavailable", color = colors.onSurfaceVariant)
         return
     }
-    val labels = remember(data, weekly) {
-        if (weekly) data.days.map { it.date.format(DateTimeFormatter.ofPattern("EEE")) }
-        else List(24) { "%02d".format(it) }
-    }
-    val values = remember(data, weekly) {
-        val result = groups.keys.associateWith { LongArray(labels.size) }
-        data.days.forEachIndexed { i, record ->
+    val dailyLabels = remember(data) { List(24) { "%02d".format(it) } }
+    val labels = if (weekly) weekLabels else dailyLabels
+    val dailyValues = remember(data, groups) {
+        val result = groups.keys.associateWith { LongArray(24) }
+        data.days.forEach { record ->
             for (app in record.apps) {
                 val category = if (data.settings.names.isEmpty()) app.packageName.takeIf { it in result }
                     else data.policy.categories[app.packageName]?.takeIf { it in result }
                 val bucket = result[category.orEmpty()] ?: continue
-                if (weekly) bucket[i] += app.totalForegroundMs
-                else record.bins?.get(app.packageName)?.let { hours ->
+                record.bins?.get(app.packageName)?.let { hours ->
                     for (h in hours.indices) bucket[h] += hours[h]
                 }
             }
         }
         result
     }
+    val values = if (weekly) weeklyValues else dailyValues
     val series = values.map { (id, bins) ->
         HourSeries(names[id] ?: "Other", bins, groupColors[id] ?: colors.primary, data.settings.icons[id])
     }
-    val totals = remember(values) { LongArray(labels.size) { i -> values.values.sumOf { it[i] } } }
+    val dailyTotals = remember(dailyValues) { LongArray(24) { i -> dailyValues.values.sumOf { it[i] } } }
+    val totals = if (weekly) weekTotals else dailyTotals
     val live = !weekly && day?.live == true
     val last = if (live) LocalTime.now().hour.coerceAtMost(labels.lastIndex) else labels.lastIndex
     var fullDay by remember(data, weekly) { mutableStateOf(false) }
@@ -488,7 +542,7 @@ fun UsageGraph(data: Report, weekly: Boolean) {
         }
     }
     HourlyBarChart(totals, window.last, series, window.first, labels, weekly,
-        if (weekly) data.days.indices.filter { data.days[it].unlocks == null }.toSet() else emptySet())
+        if (weekly) weekMissing else emptySet())
 }
 
 @Composable
@@ -507,7 +561,7 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
     }
     val reveal = remember(hours) { Animatable(if (appearance.reducedMotion) 1f else 0f) }
     LaunchedEffect(reveal) { reveal.animateTo(1f, tween(if (appearance.reducedMotion) 0 else 320)) }
-    val unit = if (weekly) "day" else "hour"
+    val unit = if (weekly) "week" else "hour"
     val label = labels[hour] + (if (weekly) "" else ":00") + " · " +
         if (hour in missing) "Missing" else formatDuration(hours[hour])
     val breakdown = if (hour in missing) "" else series.filter { it.values[hour] > 0 }.joinToString(", ") {
@@ -615,8 +669,8 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
             } }
         }
         TimeTicks(first, last, labels)
-        if (missing.isNotEmpty()) Text("Diagonal marks indicate missing days", style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant)
+        if (missing.isNotEmpty()) Text("Diagonal marks indicate missing ${if (weekly) "weeks" else "days"}",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     }
 }
 

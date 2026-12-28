@@ -1,6 +1,8 @@
 package com.scaevo.ui.report
 
+import java.time.Duration
 import java.time.LocalDate
+import java.time.ZoneId
 
 data class Observation(
     val date: LocalDate, val usage: Map<String, Long>, val bins: Map<String, LongArray>?,
@@ -45,8 +47,22 @@ private fun Observation.through(hour: Int): Map<String, Long>? {
     }
 }
 
+private fun LocalDate.normalClockDay(zone: ZoneId) =
+    Duration.between(atStartOfDay(zone), plusDays(1).atStartOfDay(zone)) == Duration.ofDays(1)
+
+private fun Observation.recordFullDay(hours: LongArray, weekdays: MutableMap<Int, MutableList<Long>>): Int {
+    if (cutoffHour != 24) return 0
+    weekdays.getOrPut(date.dayOfWeek.value) { mutableListOf() }.add(usage.values.sum())
+    val hourly = bins ?: return 0
+    hourly.values.forEach { bucket -> for (h in hours.indices) hours[h] += bucket[h] }
+    return 1
+}
+
+fun analyze(days: List<Observation>, prior: List<Observation>): Insights =
+    analyze(days, prior, ZoneId.systemDefault())
+
 /** Pair by period position. A live day can only contribute completed hours on both sides. */
-fun analyze(days: List<Observation>, prior: List<Observation>): Insights {
+fun analyze(days: List<Observation>, prior: List<Observation>, zone: ZoneId): Insights {
     val before = mutableMapOf<String, Long>()
     val after = mutableMapOf<String, Long>()
     var matchedCutoff: Int? = null
@@ -56,16 +72,11 @@ fun analyze(days: List<Observation>, prior: List<Observation>): Insights {
     var hourlyDays = 0
     days.forEachIndexed { index, day ->
         if (!day.complete) return@forEachIndexed
-        if (day.cutoffHour == 24) {
-            weekdays.getOrPut(day.date.dayOfWeek.value) { mutableListOf() }.add(day.usage.values.sum())
-            day.bins?.let { bins ->
-                hourlyDays++
-                bins.values.forEach { bucket -> for (h in hours.indices) hours[h] += bucket[h] }
-            }
-        }
+        hourlyDays += day.recordFullDay(hours, weekdays)
         val other = prior.getOrNull(index) ?: return@forEachIndexed
         val cutoff = minOf(day.cutoffHour, other.cutoffHour)
         if (!other.complete || cutoff !in 1..24) return@forEachIndexed
+        if (cutoff < 24 && (!day.date.normalClockDay(zone) || !other.date.normalClockDay(zone))) return@forEachIndexed
         val current = day.through(cutoff) ?: return@forEachIndexed
         val previous = other.through(cutoff) ?: return@forEachIndexed
         compared++

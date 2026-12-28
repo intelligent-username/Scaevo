@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.graphics.Region
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -19,6 +21,8 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
 import android.view.Display
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.app.NotificationCompat
@@ -62,7 +66,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private val bank by lazy { entryPoint.bankStore() }
     private val preferences by lazy { entryPoint.userSettingsRepository() }
     private val history by lazy { getSharedPreferences("interventions", MODE_PRIVATE) }
-    private val overlay by lazy { BlockOverlay(this, preferences, ::onFirstDraw) }
+    private val overlay by lazy { BlockOverlay(this, preferences, ::onFirstDraw, ::lostCover) }
     private val ops by lazy { getSystemService(APP_OPS_SERVICE) as AppOpsManager }
     private val debug by lazy { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
 
@@ -80,6 +84,9 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var bankReady = false
     private var bankFailed = false
     private var rejected = false
+    private val recovery = CoverRecovery()
+    private var retryCover: Job? = null
+    private var drawTimeout: Job? = null
     private var usage = BlockingUsage()
     private var sampleSequence = 0L
     private var model: BlockOverlayModel? = null
@@ -88,20 +95,22 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var retryExit = false
     private var trace = 0L
     private var opaqueDrawn = false
+    private var pane: Pane? = null
 
     private data class Observation(
         val id: Int, val pkg: String?, val stateChange: Boolean,
-        val time: Long, val receipt: Long, val secondary: Boolean
+        val time: Long, val receipt: Long
     )
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val receipt = SystemClock.uptimeMillis()
-        if (event == null || connection == null || event.eventTime < session.lastEventTime) return
+        if (event == null || connection == null) return
+        if (Build.VERSION.SDK_INT >= 33 && secondaryDisplay(event.displayId)) return
+        if (event.eventTime < session.lastEventTime) return
         val stateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (!stateChange && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
-        val secondary = Build.VERSION.SDK_INT >= 33 && event.displayId > Display.DEFAULT_DISPLAY
         accept(Observation(event.windowId, event.packageName?.toString()?.takeIf { it.isNotBlank() },
-            stateChange, event.eventTime, receipt, secondary))
+            stateChange, event.eventTime, receipt))
     }
 
     /** Serialize foreground transitions before running any policy or asynchronous work. */
@@ -122,16 +131,24 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         retryFrame?.cancel()
         if (surface == Surface.Essential) {
             countedTarget = null
+            recovery.select(null)
             hide()
             return
         }
+        val nextPane = (surface as Surface.App).pane
+        val resized = pane != nextPane
+        if (resized && model != null) {
+            session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
+            hide()
+        }
+        pane = nextPane
         if (changed) {
+            recovery.select(session.target)
             if (countedTarget != session.target) countedTarget = null
             trace++
             event?.let { mark("event", it.time); mark("receipt", it.receipt) }
         }
-        if (rejected && event == null) return
-        if (changed || refresh || rejected) reconcile()
+        if (changed || refresh || resized) reconcile()
     }
 
     private fun retryInspection() {
@@ -144,7 +161,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun inspect(event: Observation?): Surface {
-        if (event?.secondary == true || roles == null) return Surface.Unknown
+        if (roles == null) return Surface.Unknown
         return try {
             val list = windows
             try {
@@ -159,37 +176,39 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun classify(list: List<AccessibilityWindowInfo>, event: Observation?): Surface {
-        val source = list.firstOrNull { it.id == event?.id }
         val attachedId = if (model != null) overlay.windowId else null
-        val own = list.firstOrNull {
-            it.id == attachedId && it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
-        }
-        if (event != null && event.id == attachedId && (source == null || source === own)) {
-            return Surface.Overlay
-        }
-        if (source?.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && event?.stateChange == true) {
-            return Surface.Ime
-        }
-        val app = list.singleOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            ?: return Surface.Unknown
-        if (app.isInPictureInPictureMode || Build.VERSION.SDK_INT >= 30 &&
-            app.displayId != Display.DEFAULT_DISPLAY) return Surface.Unknown
-        if (list.any { it.id != app.id && it !== own &&
-                it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD && (it.isActive || it.isFocused) }) {
-            return Surface.Unknown
-        }
-        // A focusable accessibility overlay can own both focus and active-window status.
-        if (!app.isActive && !app.isFocused && own?.isActive != true && own?.isFocused != true) {
-            return Surface.Unknown
-        }
-        val foreignOverlay = source?.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
-        if (event?.stateChange == true && event.id != app.id && !foreignOverlay) {
-            return if (event.pkg in roles.orEmpty()) Surface.Essential else Surface.Unknown
-        }
-        val pkg = event?.pkg?.takeIf { event.stateChange && event.id == app.id }
-            ?: appPackage(app) ?: return Surface.Unknown
-        return if (pkg in roles.orEmpty()) Surface.Essential else Surface.App(pkg)
+        val primary = list.filter {
+            Build.VERSION.SDK_INT < 30 || it.displayId == Display.DEFAULT_DISPLAY
+        }.map { identity(it, attachedId) }
+        val state = event?.takeIf { it.stateChange }
+        return resolveSurface(primary, roles.orEmpty(), safeArea(),
+            state?.id?.takeIf { it >= 0 }, state?.pkg)
     }
+
+    private fun identity(window: AccessibilityWindowInfo, attachedId: Int?): WindowIdentity {
+        val kind = when (window.type) {
+            AccessibilityWindowInfo.TYPE_APPLICATION -> WindowKind.App
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowKind.Ime
+            AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ->
+                if (window.id == attachedId) WindowKind.Own else WindowKind.System
+            else -> WindowKind.System
+        }
+        val region = Region()
+        if (Build.VERSION.SDK_INT >= 30) window.getRegionInScreen(region)
+        val owner = if (kind == WindowKind.App) appPackage(window) else null
+        return WindowIdentity(window.id, kind, owner, window.isActive, window.isFocused,
+            window.isInPictureInPictureMode, region.bounds.pane(), region.isRect)
+    }
+
+    private fun safeArea(): Pane? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val metrics = (getSystemService(WINDOW_SERVICE) as WindowManager).currentWindowMetrics
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        return Rect(metrics.bounds).apply { inset(insets) }.pane()
+    }
+
+    private fun Rect.pane() = Pane(left, top, right, bottom)
 
     private fun appPackage(window: AccessibilityWindowInfo): String? {
         val root = window.root ?: return null
@@ -240,6 +259,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun resetTarget() {
+        cancelRecovery()
         wake?.cancel()
         exitTimeout?.cancel()
         labelJob?.cancel()
@@ -321,10 +341,11 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     }
 
     private fun cover(pkg: String, current: RuleSettings, result: BlockDecision): Boolean {
+        if (recovery.gated) return false
         session = session.reduce(Signal.Cover)
         val explanation = (result as? BlockDecision.Block)?.explanation
         val next = BlockOverlayModel(session.foregroundEpoch, pkg, explanation, label,
-            current.names, retry = retryExit)
+            current.names, retry = retryExit, pane = pane)
         if (!render(next)) return false
         if (safety?.isActive != true) safety = connection?.launch {
             while (isActive && model != null) {
@@ -339,22 +360,52 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         val previous = model
         model = next
         if (!overlay.showOrUpdate(next, ::requestExit)) {
-            rejected = true
-            session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
-            wake?.cancel()
-            hide()
-            updateStatus()
+            lostCover()
             return false
         }
         if (next != previous) mark(if (previous == null) "add" else "update")
-        if (rejected) {
-            rejected = false
-            updateStatus()
+        if (!opaqueDrawn && drawTimeout?.isActive != true) {
+            drawTimeout = connection?.launch {
+                delay(SAFETY_MS)
+                if (!opaqueDrawn && model?.episode == next.episode) lostCover()
+            }
         }
         return true
     }
 
+    private fun lostCover() {
+        if (model == null) return
+        val leaving = session.phase == Phase.Leaving
+        session = session.reduce(Signal.ExitFailed).reduce(Signal.Allow)
+        wake?.cancel()
+        exitTimeout?.cancel()
+        hide()
+        rejected = true
+        updateStatus()
+        if (leaving || connection == null) return
+        val wait = recovery.failed() ?: return
+        val failed = token() ?: return
+        retryCover = connection?.launch {
+            delay(wait)
+            retryCover = null
+            if (session.connection != failed.connection || session.foregroundEpoch != failed.foregroundEpoch ||
+                session.target != failed.target) return@launch
+            recovery.resume()
+            // Reinspect and resolve live rules and usage, never replay the failed model.
+            accept(refresh = true)
+        }
+    }
+
+    private fun cancelRecovery() {
+        retryCover?.cancel()
+        retryCover = null
+        recovery.resume()
+        drawTimeout?.cancel()
+        drawTimeout = null
+    }
+
     private fun hide() {
+        cancelRecovery()
         safety?.cancel()
         safety = null
         if (model == null) return
@@ -431,6 +482,12 @@ class AppBlockingAccessibilityService : AccessibilityService() {
 
     private fun onFirstDraw(drawn: BlockOverlayModel) {
         if (drawn != model || drawn.episode != session.foregroundEpoch || !awake()) return
+        drawTimeout?.cancel()
+        recovery.drawn()
+        if (rejected) {
+            rejected = false
+            updateStatus()
+        }
         if (!opaqueDrawn) {
             opaqueDrawn = true
             mark("opaque")
@@ -649,6 +706,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         bankReady = false
         bankFailed = false
         rejected = false
+        recovery.select(null)
         updateStatus()
         unregisterReceiver(receiver)
         ops.stopWatchingMode(accessObserver)

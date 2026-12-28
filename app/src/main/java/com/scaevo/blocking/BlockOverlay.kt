@@ -7,6 +7,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Looper
 import android.text.format.DateFormat
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -54,7 +55,8 @@ internal data class BlockOverlayModel(
     val label: String = "",
     val names: Map<String, String> = emptyMap(),
     val leaving: Boolean = false,
-    val retry: Boolean = false
+    val retry: Boolean = false,
+    val pane: Pane? = null
 ) {
     val displayName get() = label.take(200).ifBlank { target }
 }
@@ -62,10 +64,12 @@ internal data class BlockOverlayModel(
 internal class BlockOverlay(
     private val service: AccessibilityService,
     private val preferences: UserSettingsRepository,
-    private val onFirstDraw: (BlockOverlayModel) -> Unit
+    private val onFirstDraw: (BlockOverlayModel) -> Unit,
+    private val onLoss: () -> Unit = {}
 ) {
     private val windows = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var root: OverlayRoot? = null
+    private val attachment = CoverAttachment<OverlayRoot>()
+    private val root get() = attachment.current
 
     /** Read only our attached view's window ID from a local, undispatched record. */
     @Suppress("DEPRECATION")
@@ -85,17 +89,18 @@ internal class BlockOverlay(
     fun showOrUpdate(model: BlockOverlayModel, onExit: (BlockExit) -> Unit): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
         root?.let {
+            if (it.parent == null || it.disposed) return false
             it.update(model, onExit)
             return true
         }
-        val view = OverlayRoot(service, model, onExit) { if (root === it) root = null }
-        root = view
+        val view = OverlayRoot(service, model, onExit) {
+            if (attachment.release(it)) onLoss()
+        }
+        attachment.install(view)
         try {
             view.install(preferences) { if (root === view) onFirstDraw(it) }
-            windows.addView(view, WindowManager.LayoutParams(
-                MATCH_PARENT, MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                0, PixelFormat.OPAQUE
-            ).apply { windowAnimations = 0 })
+            model.pane?.let { verifyPlacement(view, it) }
+            windows.addView(view, layout(model.pane))
             return root === view
         } catch (failure: RuntimeException) {
             if (root === view) hide()
@@ -107,10 +112,43 @@ internal class BlockOverlay(
         }
     }
 
+    private fun verifyPlacement(view: OverlayRoot, pane: Pane) {
+        val position = IntArray(2)
+        var invalid = false
+        view.viewTreeObserver.addOnPreDrawListener {
+            view.getLocationOnScreen(position)
+            if (!invalid && (position[0] != pane.left || position[1] != pane.top ||
+                    view.width != pane.right - pane.left || view.height != pane.bottom - pane.top)) {
+                invalid = true
+                view.post { if (root === view) onLoss() }
+            }
+            !invalid
+        }
+    }
+
+    private fun layout(pane: Pane?) = WindowManager.LayoutParams(
+        MATCH_PARENT, MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        0, PixelFormat.OPAQUE
+    ).apply {
+        windowAnimations = 0
+        if (pane != null) {
+            check(Build.VERSION.SDK_INT >= 30)
+            setFitInsetsTypes(0)
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = pane.left
+            y = pane.top
+            width = pane.right - pane.left
+            height = pane.bottom - pane.top
+            flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        }
+    }
+
     fun hide() {
         check(Looper.myLooper() == Looper.getMainLooper())
         val view = root ?: return
-        root = null
+        attachment.release(view)
         try {
             if (view.parent != null) windows.removeViewImmediate(view)
         } finally {
@@ -133,6 +171,8 @@ private class OverlayRoot(
     private var model by mutableStateOf(initial, referentialEqualityPolicy())
     private var drawn: BlockOverlayModel? = null
     private var unregisterBack: (() -> Unit)? = null
+    var disposed = false
+        private set
 
     fun install(preferences: UserSettingsRepository, onDrawn: (BlockOverlayModel) -> Unit) {
         saved.performAttach()
@@ -195,7 +235,8 @@ private class OverlayRoot(
     }
 
     fun dispose() {
-        if (lifecycle.currentState == Lifecycle.State.DESTROYED) return
+        if (disposed) return
+        disposed = true
         unregisterBack?.invoke()
         unregisterBack = null
         compose.disposeComposition()

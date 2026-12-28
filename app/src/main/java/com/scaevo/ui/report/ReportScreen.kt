@@ -1,6 +1,10 @@
 package com.scaevo.ui.report
 
 import android.app.DatePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,8 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.scaevo.ui.components.UsageGraph
 import com.scaevo.ui.components.SegmentBar
 import com.scaevo.ui.theme.LocalAppearance
@@ -36,9 +40,32 @@ import com.scaevo.ui.components.UsageMeter
 import com.scaevo.ui.utils.formatDuration
 import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
+
+@Composable
+private fun ReportClockEffect(clock: ZonedDateTime, refresh: () -> Unit) {
+    val context = LocalContext.current
+    val invalidate by rememberUpdatedState(refresh)
+    LifecycleResumeEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = invalidate()
+        }
+        ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        invalidate()
+        onPauseOrDispose { context.unregisterReceiver(receiver) }
+    }
+    LaunchedEffect(clock) {
+        val midnight = clock.toLocalDate().plusDays(1).atStartOfDay(clock.zone).toInstant()
+        kotlinx.coroutines.delay((midnight.toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(1))
+        invalidate()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,25 +78,34 @@ fun ReportScreen(
     val weekStart = LocalAppearance.current.weekStart
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     var revision by remember { mutableIntStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { revision++ }
-    val today = remember(revision) { LocalDate.now() }
+    val clock = remember(revision) { ZonedDateTime.now() }
+    ReportClockEffect(clock) { revision++ }
+    val today = clock.toLocalDate()
+    var followToday by rememberSaveable {
+        mutableStateOf(!nested && initial.period != Period.Custom && today in initial.start..initial.end)
+    }
     var period by rememberSaveable { mutableStateOf(initial.period) }
     var start by rememberSaveable { mutableStateOf(initial.start.toEpochDay()) }
     var finish by rememberSaveable { mutableStateOf(initial.end.toEpochDay()) }
-    val range = ReportRange(period, LocalDate.ofEpochDay(start), LocalDate.ofEpochDay(finish))
+    val range = if (followToday) ReportRange.calendar(period, today, weekStart)
+        else ReportRange(period, LocalDate.ofEpochDay(start), LocalDate.ofEpochDay(finish))
     val dateFormat = remember { DateTimeFormatter.ofPattern("d MMM yyyy") }
     fun select(value: ReportRange) {
+        followToday = value.period != Period.Custom && today in value.start..value.end
         period = value.period
         start = value.start.toEpochDay()
         finish = value.end.toEpochDay()
     }
+    val picker = remember(context, revision) { mutableStateOf<DatePickerDialog?>(null) }
+    DisposableEffect(picker) { onDispose { picker.value?.dismiss() } }
     fun pick(date: LocalDate, minimum: LocalDate, done: (LocalDate) -> Unit) {
-        val zone = ZoneId.systemDefault()
-        DatePickerDialog(context, { _, year, month, day -> done(LocalDate.of(year, month + 1, day)) },
-            date.year, date.monthValue - 1, date.dayOfMonth).apply {
-            datePicker.minDate = minimum.atStartOfDay(zone).toInstant().toEpochMilli()
-            datePicker.maxDate = System.currentTimeMillis()
-        }.show()
+        val selected = date.coerceIn(minimum, today)
+        picker.value = DatePickerDialog(context, { _, year, month, day -> done(LocalDate.of(year, month + 1, day)) },
+            selected.year, selected.monthValue - 1, selected.dayOfMonth).apply {
+            datePicker.minDate = minimum.atStartOfDay(clock.zone).toInstant().toEpochMilli()
+            datePicker.maxDate = clock.toInstant().toEpochMilli()
+            show()
+        }
     }
     fun choose(type: Period) {
         pick(range.start, LocalDate.of(1970, 1, 1)) { from ->
@@ -78,16 +114,20 @@ fun ReportScreen(
             } else select(ReportRange.calendar(type, from, weekStart))
         }
     }
-    var report by remember(range, revision) { mutableStateOf<Report?>(null) }
-    var failed by remember(range, revision) { mutableStateOf(false) }
-    LaunchedEffect(range, revision, settings.revision) {
-        failed = false
-        try { report = viewModel.load(range, pkg) }
+    var report by remember(range, revision, pkg, settings.revision) { mutableStateOf<Report?>(null) }
+    var failed by remember(range, revision, pkg, settings.revision) { mutableStateOf(false) }
+    LaunchedEffect(range, revision, pkg, settings.revision) {
+        val captured = ZonedDateTime.now()
+        if (captured.zone != clock.zone || captured.toLocalDate() != today) {
+            revision++
+            return@LaunchedEffect
+        }
+        try {
+            report = viewModel.load(range, pkg, captured)
+            if (report == null) revision++
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true }
-        val midnight = today.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        kotlinx.coroutines.delay((midnight - System.currentTimeMillis()).coerceAtLeast(1))
-        revision++
     }
     val colors = MaterialTheme.colorScheme
     Scaffold(topBar = {
@@ -99,8 +139,6 @@ fun ReportScreen(
         androidx.compose.runtime.key(range) {
             LazyColumn(Modifier.fillMaxSize().padding(inset), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
                 item {
-                    Text("Review usage and changes over time.", Modifier.padding(bottom = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     SegmentBar(Period.entries.map { it.name }, period.ordinal) { index ->
                         val type = Period.entries[index]
                         if (type == Period.Custom) choose(type)
