@@ -18,7 +18,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import com.scaevo.data.settings.AppearanceMode
 import com.scaevo.data.settings.isDark
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
@@ -29,12 +31,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.scaevo.blocking.decodeWindow
+import com.scaevo.data.settings.DEFAULT_WARNINGS
 import com.scaevo.data.settings.Palette
 import com.scaevo.data.settings.MainGraph
 import com.scaevo.data.settings.DensityMode
@@ -46,6 +52,12 @@ import java.util.Date
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
+private val extraProtections = mapOf(
+    "protect:category" to "Category moves and removals",
+    "protect:focus" to "Schedules, presets and Relax",
+    "protect:exclude" to "Tracking exclusions"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
@@ -53,10 +65,14 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
     val dark = appearance.mode.isDark(isSystemInDarkTheme())
     val warnings by viewModel.warningMinutes.collectAsStateWithLifecycle()
     val colorRules by viewModel.colors.collectAsStateWithLifecycle()
-    var editColors by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    if (editColors) ColorEditor(colorRules, onDismiss = { editColors = false }) {
-        viewModel.setColors(it)
-        editColors = false
+    var editColors by rememberSaveable { mutableStateOf(false) }
+    val settingsScroll = rememberScrollState()
+    if (editColors) {
+        ColorEditor(colorRules, onDismiss = { editColors = false }) {
+            viewModel.setColors(it)
+            editColors = false
+        }
+        return
     }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -86,11 +102,9 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             IconButton(onClick = onNavigateBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         })
     }) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState())
+        Column(Modifier.padding(padding).verticalScroll(settingsScroll)
             .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Adjust appearance, protection and access.", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Section("Appearance") {
                 Text("Theme", style = MaterialTheme.typography.titleMedium)
@@ -125,11 +139,6 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     val graph = MainGraph.entries[it]
                     viewModel.updateAppearance { current -> current.copy(graph = graph) }
                 }
-                Text(when (appearance.graph) {
-                    MainGraph.Bars -> "When you use your phone, stacked by category."
-                    MainGraph.Ring -> "Each category’s share of your total time."
-                    MainGraph.Ribbon -> "One row per category. Stronger color means more time."
-                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SettingToggle("Compact spacing", appearance.density == DensityMode.Compact) {
                     val density = if (it) DensityMode.Compact else DensityMode.Spacious
                     viewModel.updateAppearance { current -> current.copy(density = density) }
@@ -152,37 +161,32 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
                     val show = it
                     viewModel.updateAppearance { current -> current.copy(showAppNames = show) }
                 }
-                SettingToggle(if (appearance.listCategories) "List Categories" else "List apps",
-                    appearance.listCategories) { list ->
+                SettingToggle("Group apps by category", appearance.listCategories) { list ->
                     viewModel.updateAppearance { current -> current.copy(listCategories = list) }
                 }
             }
             Section("Protection") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    SettingToggle("Change color", colorRules.enabled) {
-                        viewModel.setColors(colorRules.copy(enabled = it))
-                    }
-                }
-                TextButton(onClick = { editColors = true }) { Text("Edit") }
-            }
             SettingToggle("Delay limit increases", days > 0) { proposed = "delay" to if (it) "1" else "0" }
             AnimatedVisibility(days > 0) {
                 Column {
                     var draft by remember(days, ledger.pending["delay"]) { mutableFloatStateOf(days.coerceAtLeast(1).toFloat()) }
-                    Text("${draft.toInt()} ${if (draft.toInt() == 1) "day" else "days"}", style = MaterialTheme.typography.headlineMedium)
-                    Slider(draft, { draft = it }, valueRange = 1f..7f, steps = 5,
+                    val duration = draft.roundToInt()
+                    Text("$duration ${if (duration == 1) "day" else "days"}", style = MaterialTheme.typography.titleMedium)
+                    Slider(draft, { draft = it }, valueRange = 1f..7f, steps = 5, enabled = !busy,
                         onValueChangeFinished = {
-                            proposed = "delay" to draft.roundToInt().toString()
-                            draft = days.toFloat()
+                            val next = draft.roundToInt()
+                            if (next != days && ledger.pending["delay"]?.value != next.toString()) {
+                                proposed = "delay" to next.toString()
+                            }
+                            draft = days.coerceAtLeast(1).toFloat()
                         })
-                    Text("Increasing or removing a limit and shortening this delay must wait. Tighter limits apply immediately.",
-                        Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium,
+                    Text("Raising or removing limits and shortening or disabling protection must wait. Stricter limits apply immediately.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    mapOf("category" to "Category changes", "focus" to "Schedules and focus",
-                        "exclude" to "Tracking exclusions").forEach { (key, label) ->
-                        SettingToggle(label, ledger.active["protect:$key"] == "1") {
-                            proposed = "protect:$key" to if (it) "1" else "0"
+                    Text("Also delay", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
+                    extraProtections.forEach { (key, label) ->
+                        SettingToggle(label, ledger.active[key] == "1") {
+                            proposed = key to if (it) "1" else "0"
                         }
                     }
                 }
@@ -202,24 +206,41 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             }
             if (ledger.pending.isNotEmpty()) Text("Scheduled changes", Modifier.padding(vertical = 12.dp),
                 style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            ledger.pending.forEach { (key, pending) ->
+            ledger.pending.entries.sortedBy { it.value.dueMs }.forEach { (key, pending) ->
                 val due = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(pending.dueMs))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val target = key.substringAfter(':', "")
-                    val label = settings.names[target] ?: settings.presets[target]?.name ?: target
+                    val kind = key.substringBefore(':')
+                    val target = if (kind == "window") ledger.active[key]?.let { decodeWindow(it).target }.orEmpty()
+                        else key.substringAfter(':', "")
+                    val label = when (kind) {
+                        "delay" -> "Delay limit increases"
+                        "protect" -> extraProtections[key] ?: target
+                        "preset" -> settings.presets[target]?.name ?: target
+                        else -> settings.names[target] ?: target
+                    }
                     settings.icons[target]?.let {
                         com.scaevo.ui.components.CategoryIcon(it, Modifier.padding(end = 8.dp), com.scaevo.ui.theme.seriesColor(target))
                     }
-                    val value = when (key.substringBefore(':')) {
-                        "delay" -> "${pending.value ?: "0"} days"
+                    val value = when (kind) {
+                        "delay" -> when (pending.value) {
+                            null, "0" -> "Off"
+                            "1" -> "1 day"
+                            else -> "${pending.value} days"
+                        }
                         "limit" -> pending.value?.let { "$it min" } ?: "Remove limit"
-                        "protect" -> "Disable protection"
-                        "exclude" -> "Exclude"
-                        else -> if (pending.value == null) "Remove" else "Change ${key.substringBefore(':')}"
+                        "protect" -> "Off"
+                        "exclude" -> "Exclude from tracking"
+                        "relax" -> "Remove Relax restriction"
+                        "category" -> pending.value?.let { "Move to ${settings.names[it] ?: it}" } ?: "Leave category"
+                        "window" -> if (pending.value == null) "Remove schedule" else "Change schedule"
+                        else -> if (pending.value == null) "Remove $kind" else "Change $kind"
                     }
                     Text(listOf(label, value, due).filter { it.isNotBlank() }.joinToString("\n"), Modifier.weight(1f))
                     TextButton(onClick = { viewModel.cancel(key) }) { Text("Cancel") }
                 }
+            }
+            SettingToggle("Change color", colorRules.enabled, onEdit = { editColors = true }) {
+                viewModel.setColors(colorRules.copy(enabled = it))
             }
             }
             Section("Android access") {
@@ -251,14 +272,11 @@ fun SettingsScreen(viewModel: SettingsViewModel, onNavigateBack: () -> Unit) {
             onDismissRequest = { proposed = null },
             title = { Text("Confirm protection change?") },
             text = {
-                val label = when (key) {
-                    "delay" -> "Delay in days"
-                    "protect:focus" -> "Schedules, presets and Relax targets"
-                    "protect:exclude" -> "Tracking exclusions"
-                    else -> "Category changes"
-                }
+                val label = extraProtections[key] ?: "Delay in days"
                 fun describe(v: String) = if (key == "delay") v else if (v == "1") "On" else "Off"
                 val effect = when {
+                    ledger.pending[key]?.value == value -> "This change is already scheduled. Its date will stay the same."
+                    current == value && key !in ledger.pending -> "This setting is already active."
                     current == value -> "This cancels the scheduled change."
                     current.toInt() > value.toInt() -> "The current protection stays active for ${days * 24} hours."
                     key in ledger.pending -> "This replaces a pending change and takes effect immediately."
@@ -327,17 +345,55 @@ private fun CreditDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WarningEditor(warnings: List<Int>, save: (String) -> Boolean) {
-    var draft by remember(warnings) { mutableStateOf(warnings.joinToString(", ")) }
-    var invalid by remember { mutableStateOf(false) }
-    OutlinedTextField(
-        value = draft, onValueChange = { draft = it; invalid = false },
-        label = { Text("Warning minutes remaining") },
-        supportingText = { Text(if (invalid) "Enter minutes from 1 to 1440, separated by commas." else "Saved: ${warnings.joinToString(", ")}") },
-        isError = invalid, modifier = Modifier.fillMaxWidth()
+    var editing by rememberSaveable { mutableStateOf(false) }
+    SettingLink("Budget warnings", "${warnings.joinToString(", ")} min left") { editing = true }
+    if (!editing) return
+
+    var draft by rememberSaveable(warnings) { mutableStateOf(warnings) }
+    var input by rememberSaveable { mutableStateOf("") }
+    val minutes = input.toIntOrNull()
+    val error = when {
+        input.isBlank() -> null
+        minutes == null || minutes !in 1..1440 -> "Enter 1–1440 minutes."
+        minutes in draft -> "Already added."
+        else -> null
+    }
+    val updated = if (minutes != null && error == null) (draft + minutes).sortedDescending() else draft
+    AlertDialog(
+        onDismissRequest = { editing = false },
+        title = { Text("Budget warnings") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    draft.forEach { value ->
+                        InputChip(selected = false, onClick = { draft = draft - value },
+                            label = { Text("$value min") },
+                            trailingIcon = { Icon(Icons.Default.Close, "Remove $value min warning", Modifier.size(18.dp)) })
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(input, { value ->
+                        if (value.length <= 4 && value.all { it in '0'..'9' }) input = value
+                    }, Modifier.weight(1f), label = { Text("Minutes left") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = error != null)
+                    TextButton(onClick = { draft = updated; input = "" }, enabled = minutes != null && error == null) {
+                        Text("Add")
+                    }
+                }
+                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+                else if (updated.isEmpty()) Text("Add at least one warning.")
+                TextButton(onClick = { draft = DEFAULT_WARNINGS; input = "" }) { Text("Restore defaults") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (save(updated.joinToString(","))) editing = false },
+                enabled = error == null && updated.isNotEmpty()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancel") } }
     )
-    TextButton(onClick = { invalid = !save(draft) }) { Text("Save warnings") }
 }
 
 @Composable
@@ -362,10 +418,16 @@ private fun SettingLink(title: String, detail: String? = null, enabled: Boolean 
 }
 
 @Composable
-internal fun SettingToggle(label: String, enabled: Boolean, update: (Boolean) -> Unit) {
+internal fun SettingToggle(
+    label: String,
+    enabled: Boolean,
+    onEdit: (() -> Unit)? = null,
+    update: (Boolean) -> Unit
+) {
     Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = update)
         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f).padding(end = 8.dp))
+        if (onEdit != null) TextButton(onClick = onEdit) { Text("Edit") }
         Switch(checked = enabled, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
     }
 }

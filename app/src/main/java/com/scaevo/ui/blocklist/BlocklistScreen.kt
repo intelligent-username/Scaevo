@@ -57,17 +57,18 @@ import java.time.ZonedDateTime
 import java.time.Instant
 import java.util.Date
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true) {
+fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true, active: Boolean = true) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val installed by viewModel.apps.collectAsStateWithLifecycle()
     val activeLabels by viewModel.activeLabels.collectAsStateWithLifecycle()
     val today by viewModel.today.collectAsStateWithLifecycle()
     val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
-    val feedback by viewModel.feedback.collectAsStateWithLifecycle()
-    val host = remember { SnackbarHostState() }
+    val actions = remember(viewModel, active) { viewModel.Actions() }
+    val host = remember(active) { SnackbarHostState() }
     var appMode by rememberSaveable { mutableStateOf(false) }
     var activeOnly by rememberSaveable { mutableStateOf(true) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -85,10 +86,14 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
     val presets = remember(settings) { settings.presets }
     val limitedCount = if (appMode) apps.keys.count { it in policy.limits }
         else settings.names.keys.count { it in policy.limits }
+    if (active) {
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            timelineNow = ZonedDateTime.now()
+            actions.refresh()
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        timelineNow = ZonedDateTime.now()
-        viewModel.refresh()
-        if (installed != null) viewModel.loadInventory(force = true)
+        if (active && installed != null) actions.loadInventory(force = true)
     }
     LaunchedEffect(settings.ledger, timelineNow) {
         val nowMs = timelineNow.toInstant().toEpochMilli()
@@ -99,9 +104,11 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
         delay((next - System.currentTimeMillis()).coerceAtLeast(1L).coerceAtMost(60_000L))
         timelineNow = ZonedDateTime.now()
     }
-    LaunchedEffect(Unit) { viewModel.loadInventory() }
-    LaunchedEffect(feedback) {
-        feedback?.let { host.showSnackbar(it); viewModel.feedback.value = null }
+    LaunchedEffect(actions, active) {
+        if (active) {
+            actions.loadInventory()
+            actions.feedback.collect { host.showSnackbar(it) }
+        }
     }
     Scaffold(
         snackbarHost = { SnackbarHost(host) },
@@ -152,7 +159,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             settings.icons[target]?.let { CategoryIcon(it, Modifier.padding(end = 8.dp), seriesColor(target)) }
                             Text("$name · $description\n$due", Modifier.weight(1f))
-                            TextButton(onClick = { viewModel.cancel(key) }) { Text("Cancel") }
+                            TextButton(onClick = { actions.cancel(key) }) { Text("Cancel") }
                         }
                     }
                         if (appsMode) {
@@ -225,7 +232,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
                                 if (!id.startsWith("@") && !showAppNames) contentDescription = labels[id] ?: id
                             }.clip(RoundedCornerShape(20.dp))
                                 .background(if (appsMode) MaterialTheme.colorScheme.surface else tint.copy(alpha = .09f)).clickable {
-                                if (id.startsWith("@")) viewModel.loadInventory()
+                                if (id.startsWith("@")) actions.loadInventory()
                                 editor = if (id.startsWith("@")) "members:$id" else "limit:$id"
                             }.padding(top = 16.dp, bottom = if (appsMode) 16.dp else 0.dp)) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -263,7 +270,7 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
                             }
                             val count = if (timelineExpanded) timeline.size else visibleUpcomingCount(timeline, timelineNow)
                             items(timeline.take(count), key = { "upcoming:${it.id}" }) { change ->
-                                UpcomingRow(change, labels, presets.mapValues { it.value.name }) { viewModel.cancel(it) }
+                                 UpcomingRow(change, labels, presets.mapValues { it.value.name }) { actions.cancel(it) }
                             }
                             if (count < timeline.size) item(key = "upcoming-more") {
                                 TextButton(onClick = { timelineExpanded = true }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -322,13 +329,13 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
     editor?.let { key ->
         val finance = key.startsWith("finance:")
         if (installed == null && !key.startsWith("limit:")) {
-            LaunchedEffect(key) { viewModel.loadInventory() }
+            LaunchedEffect(key, actions, active) { if (active) actions.loadInventory() }
             AlertDialog(onDismissRequest = { editor = null }, title = { Text("Loading apps…") },
                 text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
                 confirmButton = { TextButton(onClick = { editor = null }) { Text("Cancel") } })
         } else {
             RuleEditor(key, settings, activeLabels + apps,
-                { editor = null }, viewModel::save,
+                { editor = null }, actions::save,
                 if (finance) suggestions.filterValues { it == "Finance" }.keys.filter {
                     it !in policy.categories && "category:$it" !in settings.ledger.pending
                 } else emptyList())
@@ -350,8 +357,8 @@ fun BlocklistScreen(viewModel: BlocklistViewModel, showRootTitle: Boolean = true
             }),
             confirmButton = { TextButton(onClick = {
                 when {
-                    action == "suggest" -> viewModel.suggest()
-                    else -> viewModel.save(mapOf(action to null))
+                    action == "suggest" -> actions.suggest()
+                    else -> actions.save(mapOf(action to null))
                 }
                 confirm = null
             }) { Text(if (window != null) "Remove" else "Confirm") } },
@@ -446,27 +453,24 @@ private fun ActiveOnlyFilter(checked: Boolean, count: Int, onToggle: () -> Unit)
 }
 
 @Composable
-fun PresetContent(viewModel: BlocklistViewModel) {
+fun PresetContent(viewModel: BlocklistViewModel, actions: BlocklistViewModel.Actions, active: Boolean = true) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val installed by viewModel.apps.collectAsStateWithLifecycle()
     val activeLabels by viewModel.activeLabels.collectAsStateWithLifecycle()
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by rememberSaveable { mutableStateOf<String?>(null) }
-    val labels = settings.names + activeLabels + installed.orEmpty()
     val presets = settings.presets
-    LaunchedEffect(Unit) { viewModel.loadInventory() }
+    LaunchedEffect(actions, active) { if (active) actions.loadInventory() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("Focus presets", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
         TextButton(onClick = { editor = "preset:" }, modifier = Modifier.heightIn(min = 48.dp)) {
             Text("New preset")
         }
     }
-    if (presets.isEmpty()) Text("Pause selected distractions for a set time.",
-        color = MaterialTheme.colorScheme.onSurfaceVariant)
     presets.forEach { (id, preset) ->
-        PresetRow(preset.name, preset.minutes, preset.targets, settings.names, settings.icons, labels,
-            settings.focus == null, { confirm = "start:$id" }, { editor = "preset:$id" },
-            { confirm = "preset:$id" })
+        PresetRow(preset.name, preset.minutes, enabled = settings.focus == null,
+            start = { confirm = "start:$id" }, edit = { editor = "preset:$id" },
+            remove = { confirm = "preset:$id" })
     }
     editor?.let { key ->
         if (installed == null) {
@@ -474,7 +478,7 @@ fun PresetContent(viewModel: BlocklistViewModel) {
                 text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
                 confirmButton = { TextButton(onClick = { editor = null }) { Text("Cancel") } })
         } else {
-            RuleEditor(key, settings, activeLabels + installed.orEmpty(), { editor = null }, viewModel::save)
+            RuleEditor(key, settings, activeLabels + installed.orEmpty(), { editor = null }, actions::save)
         }
     }
     confirm?.let { action ->
@@ -484,8 +488,8 @@ fun PresetContent(viewModel: BlocklistViewModel) {
         else "Remove this rule? Protected changes will wait for the configured delay."
         AlertDialog(onDismissRequest = { confirm = null }, title = { Text(message) },
             confirmButton = { TextButton(onClick = {
-                if (action.startsWith("start:")) viewModel.start(action.substringAfter(':'))
-                else viewModel.save(mapOf(action to null))
+                if (action.startsWith("start:")) actions.start(action.substringAfter(':'))
+                else actions.save(mapOf(action to null))
                 confirm = null
             }) { Text("Confirm") } },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
@@ -493,24 +497,19 @@ fun PresetContent(viewModel: BlocklistViewModel) {
 }
 
 @Composable
-private fun PresetRow(name: String, minutes: Int, targets: Set<String>, names: Map<String, String>,
-                      icons: Map<String, String>, labels: Map<String, String>, enabled: Boolean,
+private fun PresetRow(name: String, minutes: Int, enabled: Boolean,
                       start: () -> Unit, edit: () -> Unit, remove: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("$name · $minutes min", style = MaterialTheme.typography.titleMedium)
-        targets.filter { it in names }.forEach { target ->
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(name, style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("$minutes min", Modifier.padding(end = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CategoryIcon(icons[target], Modifier.padding(end = 8.dp).size(22.dp), seriesColor(target))
-                Text(names.getValue(target))
+                FilledTonalButton(onClick = start, enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Start") }
+                TextButton(onClick = edit) { Text("Edit") }
+                TextButton(onClick = remove) { Text("Remove") }
             }
-        }
-        val packages = targets.filterNot { it in names }
-        if (packages.isNotEmpty()) Text(packages.joinToString { labels[it] ?: it },
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            FilledTonalButton(onClick = start, enabled = enabled) { Text("Start") }
-            TextButton(onClick = edit) { Text("Edit") }
-            TextButton(onClick = remove) { Text("Remove") }
         }
         HorizontalDivider()
     }

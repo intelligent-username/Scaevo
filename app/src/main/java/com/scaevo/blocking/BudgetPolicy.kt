@@ -225,33 +225,43 @@ data class RuleLedger(
             "protect" -> old == "1" && value != "1"
             "limit" -> old != null && (value == null || value.toInt() > old.toInt())
             "category" -> old != null && (current.active["protect:category"] == "1" ||
-                current.active["protect:focus"] == "1" && current.active["relax:$old"] == "1")
+                current.active["protect:focus"] == "1" && current.hasGroupRestriction(old))
             "exclude" -> value == "1" && current.active["protect:exclude"] == "1"
             "window", "preset" -> old != null && !extendsRestriction && current.active["protect:focus"] == "1"
             "relax" -> old == "1" && value != "1" && current.active["protect:focus"] == "1"
             else -> false
         }
         if (protected && current.delayDays > 0) {
+            // Re-saving the same request (including a removal) must not restart its clock.
+            current.pending[key]?.let { if (it.value == value) return current }
             val edit = PendingEdit(value, now + current.delayDays * 86_400_000L)
             return current.copy(pending = current.pending + (key to edit))
         }
         val values = if (value == null) current.active - key else current.active + (key to value)
         val updated = RuleLedger(values, current.pending - key)
-        return updated.extendNewRelaxProtection(current, key, value, now)
+        return updated.extendNewFocusProtection(key, value, now)
     }
 
-    private fun extendNewRelaxProtection(before: RuleLedger, key: String, value: String?, now: Long): RuleLedger {
-        if (value != "1" || before.active[key] == "1" || delayDays == 0) return this
-        if (key != "protect:focus" && (!key.startsWith("relax:") || active["protect:focus"] != "1")) return this
+    private fun hasGroupRestriction(group: String): Boolean =
+        active["relax:$group"] == "1" || active.any { (key, value) ->
+            key.startsWith("window:") && value.substringBefore('|') == group
+        }
+
+    private fun extendNewFocusProtection(key: String, value: String?, now: Long): RuleLedger {
+        if (pending.isEmpty() || delayDays == 0 || active["protect:focus"] != "1") return this
+        val groupTarget = when {
+            key == "protect:focus" -> null
+            key.startsWith("relax:@") && value == "1" -> key.substringAfter(':')
+            key.startsWith("window:") && value?.startsWith('@') == true -> value.substringBefore('|')
+            else -> return this
+        }
         val deadline = now + delayDays * 86_400_000L
         val revised = pending.mapValues { (pendingKey, edit) ->
-            val target = pendingKey.substringAfter(':')
             val guarded = when {
                 pendingKey.startsWith("relax:") -> key == "protect:focus" && active[pendingKey] == "1"
                 pendingKey.startsWith("category:") -> {
-                    val group = active["category:$target"]
-                    group != null && active["relax:$group"] == "1" &&
-                        (key == "protect:focus" || key == "relax:$group")
+                    val group = active[pendingKey]
+                    group != null && (if (groupTarget == null) hasGroupRestriction(group) else groupTarget == group)
                 }
                 else -> false
             }

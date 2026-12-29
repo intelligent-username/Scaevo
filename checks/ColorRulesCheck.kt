@@ -12,7 +12,17 @@ fun main() {
     check(off.thresholds.isEmpty() && off.resolve(app, category, minute) == null)
     val rules = off.copy(enabled = true)
     check(ColorRules.decode(rules.encode()) == rules)
-    check(ColorRules.decode(setOf("target:Red:100:bad")) == ColorRules())
+    check(ColorRules.decode(setOf("target:Red:101:bad")) == ColorRules())
+    check(rules.first.filter == ColorFilter(Tint.White) && Tint.White.rgb == 0xFFFFFF)
+    check(ColorFilter(Tint.White, 100).argb == 0xFFFFFFFF.toInt())
+    for (opacity in listOf(9, 101)) {
+        check(runCatching { ColorFilter(Tint.Gray, opacity) }.exceptionOrNull() is IllegalArgumentException)
+    }
+    for (opacity in 5..9) {
+        val saved = ColorRules.decode(setOf("base:Soft:$opacity", "first:true:12:#123456:$opacity"))
+        check(saved.base == ColorFilter(0x909090, 10))
+        check(saved.first == ColorStage(12, ColorFilter(0x123456, 10)))
+    }
     check(rules.thresholds == listOf(15, 5))
     check(rules.resolve(app, category, null) == red)
     check(rules.resolve("other", category, null) == red)
@@ -27,6 +37,26 @@ fun main() {
     check(scoped.resolve("other", category, minute) == rules.first.filter)
     check(scoped.resolve("other", null, minute) == null)
     check(scoped.resolve(app, null, 8 * minute) == red)
+    for (rgb in listOf(0, 1, 0x123456, 0xFFFFFF)) {
+        for (opacity in 10..100) {
+            val tint = ColorFilter(rgb, opacity)
+            val saved = scoped.copy(base = tint, second = scoped.second.copy(filter = tint))
+            val restored = ColorRules.decode(saved.encode())
+            check(restored == saved)
+            check(tint.argb and 0xFFFFFF == rgb && tint.argb ushr 24 == opacity * 255 / 100)
+            check(restored.copy(enabled = false).resolve(app, category, minute) == null)
+            check(restored.resolve(app, category, minute) == tint)
+        }
+    }
+    val emptyScope = scoped.copy(second = scoped.second.copy(targets = emptySet()))
+    check(ColorRules.decode(emptyScope.encode()) == emptyScope)
+    check(emptyScope.resolve(app, category, minute) == rules.first.filter)
+    check(scoped.resolve("other:id", null, minute) == green)
+    check(scoped.resolve("other:id", null, 5 * minute) == green)
+    check(scoped.resolve("other:id", null, 5 * minute + 1) == null)
+    check(scoped.resolve(app, category, 0) == null)
+    check(!rules.copy(first = rules.first.copy(minutes = 1441)).valid)
+    check(!rules.copy(second = rules.second.copy(minutes = 0)).valid)
     check(rules.resolve("other", null, null) == null)
     check(rules.resolve(app, category, 15 * minute + 1) == red)
     check(rules.resolve(app, category, 15 * minute) == rules.first.filter)

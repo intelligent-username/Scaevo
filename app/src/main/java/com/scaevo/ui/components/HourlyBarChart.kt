@@ -132,7 +132,10 @@ private fun chartDetails(index: Int, labels: List<String>, weekly: Boolean, hour
 }
 
 @Composable
-fun UsageGraph(data: Report, weekly: Boolean, weekStart: DayOfWeek = DayOfWeek.SUNDAY) {
+fun UsageGraph(
+    data: Report, weekly: Boolean, weekStart: DayOfWeek = DayOfWeek.SUNDAY,
+    inlineHourToggle: Boolean = false
+) {
     val appearance = LocalAppearance.current
     val colors = MaterialTheme.colorScheme
     val day = data.days.singleOrNull()
@@ -536,18 +539,29 @@ fun UsageGraph(data: Report, weekly: Boolean, weekStart: DayOfWeek = DayOfWeek.S
     val last = if (live) LocalTime.now().hour.coerceAtMost(labels.lastIndex) else labels.lastIndex
     var fullDay by remember(data, weekly) { mutableStateOf(false) }
     val window = if (weekly) 0..last else hourWindow(totals, last, fullDay)
-    if (!weekly && (window.first > 0 || window.last < last || fullDay)) {
-        TextButton(onClick = { fullDay = !fullDay }) {
-            Text(if (fullDay) "Smart hours" else "Full day")
-        }
+    val showToggle = !weekly && (window.first > 0 || window.last < last || fullDay)
+    val toggleLabel = if (fullDay) "Smart hours" else "Full day"
+    val toggle = { fullDay = !fullDay }
+    if (showToggle && !inlineHourToggle) {
+        TextButton(onClick = toggle) { Text(toggleLabel) }
     }
     HourlyBarChart(totals, window.last, series, window.first, labels, weekly,
-        if (weekly) weekMissing else emptySet())
+        if (weekly) weekMissing else emptySet()) {
+        if (showToggle && inlineHourToggle) {
+            TextButton(
+                onClick = toggle,
+                modifier = Modifier.weight(0.85f),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) { Text(toggleLabel, Modifier.fillMaxWidth(), textAlign = TextAlign.Start) }
+            Spacer(Modifier.width(12.dp))
+        }
+    }
 }
 
 @Composable
 private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>, first: Int,
-                           labels: List<String>, weekly: Boolean, missing: Set<Int>) {
+                           labels: List<String>, weekly: Boolean, missing: Set<Int>,
+                           headerStart: @Composable RowScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     val appearance = LocalAppearance.current
     val count = last - first + 1
@@ -569,6 +583,7 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            headerStart()
             Column(Modifier.weight(1f)) {
                 Text(if (hour == peak && hour !in missing && hours[peak] > 0) "Peak $unit" else "Selected $unit",
                     style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)

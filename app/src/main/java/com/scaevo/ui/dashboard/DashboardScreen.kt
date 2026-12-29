@@ -17,12 +17,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.scaevo.blocking.AppBlockingAccessibilityService
+import com.scaevo.data.settings.DensityMode
 import com.scaevo.data.settings.weekStart
 import com.scaevo.ui.components.*
 import com.scaevo.ui.report.Period
@@ -91,8 +96,13 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     val date = remember { DateTimeFormatter.ofPattern("EEE, d MMM yyyy") }
     val report = data
     val query = search.trim()
-    val matches = remember(query, report) {
-        report?.apps.orEmpty().filter { it.appLabel.contains(query, true) || it.packageName.contains(query, true) }
+    val grouped = report != null && report.groups.isNotEmpty() && appearance.listCategories
+    val matches = remember(query, report, grouped, settings.names) {
+        report?.apps.orEmpty().filter {
+            it.appLabel.contains(query, true) || it.packageName.contains(query, true) ||
+                (grouped && (settings.names[report?.policy?.categories?.get(it.packageName).orEmpty()] ?: "Other")
+                    .contains(query, true))
+        }
     }
     val groups = remember(matches, report) {
         if (report == null || report.groups.isEmpty()) emptyMap()
@@ -107,13 +117,18 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
     val chartColors = rememberChartColors(chartIds)
     val live = !weekly && range.start == today
     val period = if (live) "today" else if (weekly) "week" else "day"
+    val compact = appearance.density == DensityMode.Compact
+    val sectionGap = if (compact) 20.dp else 28.dp
+    val rowGap = if (compact) 4.dp else 8.dp
     LazyColumn(Modifier.fillMaxSize().subtabMotion(weekly, report != null && (!weekly || graphData != null)),
+        verticalArrangement = Arrangement.spacedBy(rowGap),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
         item {
             if (!connected) TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                 Text("Blocking disconnected · Check access", color = colors.error)
             }
-            SegmentBar(listOf("Daily", "Weekly"), if (weekly) 1 else 0, Modifier.padding(vertical = 8.dp)) {
+            SegmentBar(listOf("Daily", "Weekly"), if (weekly) 1 else 0,
+                Modifier.padding(top = 8.dp, bottom = if (compact) 8.dp else 12.dp)) {
                 weekly = it == 1
             }
             Row(Modifier.fillMaxWidth().pointerInput(range, today) {
@@ -141,21 +156,23 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
         } else {
             item {
                 Text(formatDuration(report.total), style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum"))
+                Spacer(Modifier.height(rowGap))
                 val blocks = report.days.mapNotNull { it.blocks }.sum()
                 Text("${report.days.sumOf { it.unlocks ?: 0 }} unlocks   ·   ${report.apps.sumOf { it.launchCount }} opens   ·   $blocks blocks",
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (report.missing > 0) Text("${report.missing} missing or partial days", color = colors.primary)
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(sectionGap))
                 if (weekly && graphData == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else UsageGraph((if (weekly) graphData else report) ?: report, weekly, appearance.weekStart)
-                Row(Modifier.padding(top = 20.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Most used", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), label = { Text("Search apps") })
-                }
+                else UsageGraph((if (weekly) graphData else report) ?: report, weekly, appearance.weekStart,
+                    inlineHourToggle = true)
+                Spacer(Modifier.height(sectionGap))
+                MostUsedHeader(if (grouped) "Search categories" else "Search apps", search) { search = it }
+                Spacer(Modifier.height(8.dp))
             }
-            if (matches.isEmpty()) item { Text(if (query.isBlank()) "No apps recorded" else "No matching apps") }
-            if (report.groups.isEmpty() || !appearance.listCategories) items(matches, key = { it.packageName }) { app ->
+            if (matches.isEmpty()) item {
+                Text(if (query.isBlank()) "No apps recorded" else if (grouped) "No matching apps or categories" else "No matching apps")
+            }
+            if (!grouped) items(matches, key = { it.packageName }) { app ->
                 RankedApp(app, report.total, limit = report.policy.limits[app.packageName]?.takeIf { live },
                     color = chartColors[app.packageName] ?: seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
             } else items(report.groups.keys.filter { it in groups }, key = { "group:$it" }) { id ->
@@ -172,7 +189,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                     if (query.isNotEmpty()) { search = ""; expanded = false } else expanded = !expanded
                 }
                 AnimatedVisibility(visible = expanded || query.isNotEmpty()) {
-                    Column(Modifier.padding(start = 12.dp)) {
+                    Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(rowGap)) {
                         groups[id].orEmpty().forEach { app ->
                             key(app.packageName) {
                                 val own = report.policy.limits[app.packageName]?.takeIf { live }
@@ -192,6 +209,36 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                     }
                 }
                 HorizontalDivider(color = colors.outlineVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MostUsedHeader(searchLabel: String, search: String, onSearch: (String) -> Unit) {
+    val title = "Most used"
+    val titleStyle = MaterialTheme.typography.titleLarge
+    val fieldStyle = MaterialTheme.typography.bodyLarge
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Match the placeholder plus the outlined field's two 16 dp content insets.
+    val fieldWidth = with(density) {
+        (measurer.measure(searchLabel, fieldStyle).size.width + 2 * 16.dp.roundToPx()).toDp()
+    }
+    val titleWidth = with(density) { measurer.measure(title, titleStyle).size.width.toDp() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = titleWidth + 12.dp + fieldWidth > maxWidth
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (stack) Text(title, style = titleStyle)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!stack) Text(title, Modifier.weight(1f), style = titleStyle)
+                OutlinedTextField(search, onSearch,
+                    Modifier.width(fieldWidth).semantics { contentDescription = searchLabel },
+                    singleLine = true, textStyle = fieldStyle.copy(textAlign = TextAlign.End),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    placeholder = { Text(searchLabel, Modifier.fillMaxWidth(), style = fieldStyle,
+                        textAlign = TextAlign.End, maxLines = 1) })
             }
         }
     }

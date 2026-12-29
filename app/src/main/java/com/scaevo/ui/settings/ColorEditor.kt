@@ -1,5 +1,6 @@
 package com.scaevo.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -40,6 +41,8 @@ private val rulesSaver = Saver<ColorRules, ArrayList<String>>(
     save = { ArrayList(it.encode()) }, restore = { ColorRules.decode(it.toSet()) }
 )
 
+private val confirmColor = Color(0xFF216E48)
+
 @Composable
 internal fun ColorEditor(
     initial: ColorRules, onDismiss: () -> Unit,
@@ -70,73 +73,75 @@ internal fun ColorEditor(
         rules.second.enabled && rules.second.targets?.isEmpty() == true -> "Choose apps for Limit 2 or select all."
         else -> null
     }
-    Dialog(onDismissRequest = { if (picking) picking = false else onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-                Column(Modifier.widthIn(max = 560.dp).fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp)) {
-                    Text(if (picking) "Apps & categories" else "Change color", style = MaterialTheme.typography.headlineSmall)
-                    if (!picking) {
-                        SegmentBar(listOf("Always", "Limit 1", "Limit 2"), tab,
-                            Modifier.padding(vertical = 16.dp), minCell = 80.dp) { tab = it }
+    BackHandler { if (picking) picking = false else onDismiss() }
+    val pickingLimit = picking && stage != null
+    if (picking && stage == null) {
+        AlwaysPickerDialog(inventory, draft.always, ::select, onDismiss = { picking = false })
+    }
+    // The navigation host already reserves system bars, keyboard and bottom navigation.
+    Surface(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            val compact = maxHeight < 420.dp
+            Column(Modifier.widthIn(max = 560.dp).fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = if (compact) 4.dp else 12.dp)) {
+                val scroll = rememberScrollState()
+                Column(Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (pickingLimit) "Apps & categories" else "Change color", style = MaterialTheme.typography.headlineSmall)
+                    if (!pickingLimit) {
+                        SegmentBar(listOf("Always", "Limit 1", "Limit 2"), tab, minCell = 80.dp) { tab = it }
                     }
-                    key(tab, picking) {
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (picking) {
-                                val settings by inventory.settings.collectAsStateWithLifecycle()
-                                val installed by inventory.apps.collectAsStateWithLifecycle()
-                                val self = LocalContext.current.packageName
-                                LaunchedEffect(Unit) { inventory.loadInventory() }
-                                if (installed == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                TargetPicker(settings.names, installed.orEmpty() - self, selected.orEmpty(), false,
-                                    settings.icons, hint = "One tint for all selections.", onChange = ::select)
-                                TextButton(onClick = { select(emptySet()) }) { Text("Clear selection") }
-                            } else {
+                    LaunchedEffect(tab, pickingLimit) { scroll.scrollTo(0) }
+                    if (pickingLimit) {
+                        ColorTargets(inventory, selected.orEmpty(), ::select)
+                        TextButton(onClick = { select(emptySet()) }) { Text("Clear selection") }
+                    } else {
+                        key(tab) {
+                            if (stage != null) {
+                                SettingToggle("Use Limit $tab", stage.enabled) { update(stage.copy(enabled = it)) }
+                                if (stage.enabled) {
+                                    OutlinedTextField(if (tab == 1) first else second, { value ->
+                                        if (value.length <= 4 && value.all(Char::isDigit)) {
+                                            if (tab == 1) first = value else second = value
+                                        }
+                                    }, Modifier.fillMaxWidth(), label = { Text("Minutes left in budget") },
+                                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                                }
+                            }
+                            if (stage?.enabled != false) {
+                                FilterControls(stage?.filter ?: draft.base) {
+                                    if (stage == null) draft = draft.copy(base = it) else update(stage.copy(filter = it))
+                                }
+                                HorizontalDivider()
                                 if (stage != null) {
-                                    SettingToggle("Use Limit $tab", stage.enabled) { update(stage.copy(enabled = it)) }
-                                    if (stage.enabled) {
-                                        OutlinedTextField(if (tab == 1) first else second, { value ->
-                                            if (value.length <= 4 && value.all(Char::isDigit)) {
-                                                if (tab == 1) first = value else second = value
-                                            }
-                                        }, Modifier.fillMaxWidth(), label = { Text("Minutes left in budget") },
-                                            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                                    SettingToggle("All budgeted apps", selected == null) {
+                                        update(stage.copy(targets = if (it) null else emptySet()))
                                     }
                                 }
-                                if (stage?.enabled != false) {
-                                    FilterControls(stage?.filter ?: draft.base) {
-                                        if (stage == null) draft = draft.copy(base = it) else update(stage.copy(filter = it))
+                                if (selected != null) {
+                                    OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text(if (selected.isEmpty()) "Choose apps & categories" else "Apps & categories · ${selected.size} selected")
                                     }
-                                    HorizontalDivider()
-                                    if (stage != null) {
-                                        SettingToggle("All budgeted apps", selected == null) {
-                                            update(stage.copy(targets = if (it) null else emptySet()))
-                                        }
-                                    }
-                                    if (selected != null) {
-                                        OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) {
-                                            Text(if (selected.isEmpty()) "Choose apps & categories" else "Apps & categories · ${selected.size} selected")
-                                        }
-                                    }
-                                    Text(if (stage == null) "Applies without a budget. Timed tints take priority."
-                                        else "Uses the lowest remaining app or category budget.",
-                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
-                    }
-                    if (picking) {
-                        Button(onClick = { picking = false }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Done · ${selected.orEmpty().size} selected")
-                        }
-                    } else {
                         if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-                        else if (!draft.enabled) Text("Off in Protection. Saving won’t turn it on.", style = MaterialTheme.typography.bodySmall)
-                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel") }
-                            Button(onClick = { save(rules) }, enabled = error == null, modifier = Modifier.weight(1f)) { Text("Save") }
+                        Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val colors = MaterialTheme.colorScheme
+                            Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.errorContainer, contentColor = colors.onErrorContainer
+                            )) { Text("Cancel") }
+                            Button(onClick = { save(rules) }, enabled = error == null,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = confirmColor, contentColor = Color.White
+                                )) { Text("Save") }
                         }
+                    }
+                }
+                if (pickingLimit) {
+                    HorizontalDivider()
+                    Button(onClick = { picking = false }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Done · ${selected.orEmpty().size} selected")
                     }
                 }
             }
@@ -145,8 +150,54 @@ internal fun ColorEditor(
 }
 
 @Composable
+private fun AlwaysPickerDialog(
+    inventory: BlocklistViewModel, selected: Set<String>,
+    onChange: (Set<String>) -> Unit, onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BoxWithConstraints {
+            val dialogWidth = (maxWidth * 0.85f).coerceAtMost(560.dp)
+            val heightLimit = (maxHeight * 0.5f).coerceAtLeast(300.dp)
+            Surface(
+                modifier = Modifier.width(dialogWidth).heightIn(max = heightLimit),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Apps & categories · ${selected.size}", style = MaterialTheme.typography.titleMedium)
+                    Column(Modifier.weight(1f, fill = false)) {
+                        ColorTargets(inventory, selected, onChange)
+                    }
+                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { onChange(emptySet()) }, enabled = selected.isNotEmpty(),
+                            modifier = Modifier.weight(1f, fill = false)) {
+                            Text("Clear selection")
+                        }
+                        Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(
+                            containerColor = confirmColor, contentColor = Color.White
+                        )) { Text("Done") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorTargets(
+    inventory: BlocklistViewModel, selected: Set<String>, onChange: (Set<String>) -> Unit
+) {
+    val settings by inventory.settings.collectAsStateWithLifecycle()
+    val installed by inventory.apps.collectAsStateWithLifecycle()
+    val self = LocalContext.current.packageName
+    LaunchedEffect(Unit) { inventory.loadInventory() }
+    if (installed == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    TargetPicker(settings.names, installed.orEmpty() - self, selected, false, settings.icons, onChange = onChange)
+}
+
+@Composable
 private fun FilterControls(filter: ColorFilter, update: (ColorFilter) -> Unit) {
-    var custom by rememberSaveable { mutableStateOf(false) }
     val preset = Tint.entries.find { it.rgb == filter.rgb }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         for (label in listOf("Original", "With tint")) {
@@ -163,50 +214,22 @@ private fun FilterControls(filter: ColorFilter, update: (ColorFilter) -> Unit) {
             }
         }
     }
-    Text("${preset?.label ?: "Custom"} · #${filter.hex}", style = MaterialTheme.typography.titleMedium)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Tint.entries.forEach { tint ->
             Box(Modifier.size(48.dp).clip(CircleShape).selectable(preset == tint, role = Role.RadioButton) {
                 update(filter.copy(rgb = tint.rgb))
             }.semantics { contentDescription = tint.label }.padding(3.dp)
                 .then(if (preset == tint) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape) else Modifier)
-                .padding(5.dp).background(Color(tint.rgb or 0xFF000000.toInt()), CircleShape))
+                .padding(5.dp)
+                .then(if (tint == Tint.White) Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape) else Modifier)
+                .background(Color(tint.rgb or 0xFF000000.toInt()), CircleShape))
         }
     }
-    OutlinedButton(onClick = { custom = true }, modifier = Modifier.fillMaxWidth()) { Text("Custom color") }
     Column {
-        Text("Tint opacity · ${filter.strength}%", style = MaterialTheme.typography.titleMedium)
+        val range = ColorFilter.opacityRange
+        Text("Opacity · ${filter.strength}%", style = MaterialTheme.typography.bodySmall)
         Slider(filter.strength.toFloat(), { update(filter.copy(strength = it.roundToInt())) },
-            Modifier.semantics { contentDescription = "Tint opacity" }, valueRange = 5f..75f)
-        Text("Higher opacity covers more of the app. Gray softens colors without removing them.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Modifier.semantics { contentDescription = "Opacity" },
+            valueRange = range.first.toFloat()..range.last.toFloat())
     }
-    if (custom) CustomColor(filter, { custom = false }) { update(it); custom = false }
-}
-
-@Composable
-private fun CustomColor(filter: ColorFilter, dismiss: () -> Unit, apply: (ColorFilter) -> Unit) {
-    var hex by rememberSaveable { mutableStateOf(filter.hex) }
-    val valid = hex.length == 6
-    val rgb = if (valid) hex.toInt(16) else filter.rgb
-    AlertDialog(onDismissRequest = dismiss, title = { Text("Custom color") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Spacer(Modifier.fillMaxWidth().height(48.dp).background(Color(rgb or 0xFF000000.toInt()), RoundedCornerShape(12.dp)))
-            OutlinedTextField(hex, { input ->
-                val value = input.trim().removePrefix("#").uppercase()
-                if (value.length <= 6 && value.all { it in "0123456789ABCDEF" }) hex = value
-            }, label = { Text("Hex color") }, prefix = { Text("#") }, singleLine = true, isError = !valid)
-            listOf("Red", "Green", "Blue").forEachIndexed { index, label ->
-                val shift = 16 - index * 8
-                val channel = (rgb shr shift) and 255
-                Text("$label · $channel")
-                Slider(channel.toFloat(), { value ->
-                    val next = (rgb and (255 shl shift).inv()) or (value.roundToInt() shl shift)
-                    hex = filter.copy(rgb = next).hex
-                }, Modifier.semantics { contentDescription = label }, valueRange = 0f..255f)
-            }
-        }
-    }, confirmButton = {
-        TextButton(onClick = { apply(filter.copy(rgb = rgb)) }, enabled = valid) { Text("Use color") }
-    }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }

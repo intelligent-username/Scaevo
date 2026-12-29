@@ -170,12 +170,13 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
                                     ::report,
                                     showRootTitle = false
                                 )
-                                2 -> BlocklistScreen(hiltViewModel(), showRootTitle = false)
+                                2 -> BlocklistScreen(hiltViewModel(), showRootTitle = false, active = root && pagerState.currentPage == 2)
                                 else -> FocusScreen(
                                     hiltViewModel(),
                                     hiltViewModel(),
                                     { showTab(0) },
-                                    showTitle = false
+                                    showTitle = false,
+                                    active = root && pagerState.currentPage == 3
                                 )
                             }
                         }
