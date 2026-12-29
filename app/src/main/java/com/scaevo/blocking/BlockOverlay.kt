@@ -10,6 +10,7 @@ import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -51,10 +52,11 @@ import com.scaevo.data.settings.isDark
 import com.scaevo.ui.theme.AppTheme
 import com.scaevo.ui.theme.oceanScheme
 import java.util.Date
+import kotlin.math.abs
 
 internal const val OVERLAY_WINDOW_TITLE = "Scaevo restriction"
 
-internal enum class BlockExit { Home, Focus }
+internal enum class BlockExit { Home, Focus, Recents }
 
 /** A null explanation means Checking, never a confirmed intervention. */
 internal data class BlockOverlayModel(
@@ -237,13 +239,97 @@ private class OverlayRoot(
     @RequiresApi(33)
     private fun registerBack() {
         val dispatcher = findOnBackInvokedDispatcher() ?: return
-        val consume = OnBackInvokedCallback { }
+        val consume = OnBackInvokedCallback { leaveHome() }
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, consume)
         unregisterBack = { dispatcher.unregisterOnBackInvokedCallback(consume) }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        event.keyCode == KeyEvent.KEYCODE_BACK || super.dispatchKeyEvent(event)
+    /** Back and the Home gesture dismiss the cover to the launcher underneath. */
+    private fun leaveHome() {
+        leave(recents = false)
+    }
+
+    private fun leave(recents: Boolean) {
+        if (!model.leaving) exit(if (recents) BlockExit.Recents else BlockExit.Home)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) leaveHome()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+    private var maxRise = 0f
+    private var tracking = false
+    private var swallowing = false
+    // The bottom action area is ours, so its touches always reach this window even
+    // when the system owns the reserved navigation gesture strip below it.
+    private val actionZone by lazy { 200 * resources.displayMetrics.density }
+    private val navStrip by lazy { 56 * resources.displayMetrics.density }
+    private val gestureDistance by lazy { 64 * resources.displayMetrics.density }
+    private val touchSlop by lazy { ViewConfiguration.get(context).scaledTouchSlop }
+
+    private fun cancelChildren(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        try {
+            super.dispatchTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+        }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (tracking && event.pointerCount > 1) {
+            if (swallowing) cancelChildren(event)
+            tracking = false
+            swallowing = false
+            return super.dispatchTouchEvent(event)
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                downTime = event.eventTime
+                maxRise = 0f
+                swallowing = false
+                tracking = downY >= height - actionZone
+            }
+            MotionEvent.ACTION_MOVE -> if (tracking) {
+                maxRise = maxOf(maxRise, downY - event.y)
+                if (!swallowing) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (-dy > touchSlop && abs(dy) > abs(dx) * 1.2f) {
+                        swallowing = true
+                        cancelChildren(event)
+                        return true
+                    }
+                } else return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (tracking) {
+                tracking = false
+                val wasSwallowing = swallowing
+                swallowing = false
+                val cancel = event.actionMasked == MotionEvent.ACTION_CANCEL
+                val held = event.eventTime - downTime >= 400L
+                if (wasSwallowing) {
+                    if (maxRise > gestureDistance) leave(recents = held)
+                    return true
+                }
+                // Gesture navigation cancels the touch when it claims the bottom swipe.
+                if (cancel && downY >= height - navStrip) {
+                    leave(recents = held)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean = true
 
@@ -339,7 +425,7 @@ private fun BlockNotice(model: BlockOverlayModel, modifier: Modifier, onExit: (B
                         }
                     }
                 }
-                Text("Time here doesn’t count toward your limits. Media may still play.",
+                Text("Time here doesn’t count toward your limits. The app is paused in the background.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
             HorizontalDivider(color = scheme.outlineVariant)

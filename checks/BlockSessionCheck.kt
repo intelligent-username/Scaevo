@@ -31,7 +31,7 @@ private fun windowChanges(first: BlockSession) {
     var updates = 0
     var removes = 0
     fun render(session: BlockSession) {
-        val visible = session.phase == Phase.Covered || session.phase == Phase.Leaving
+        val visible = session.phase == Phase.Covered || session.phase == Phase.Held || session.phase == Phase.Leaving
         if (visible && attached) updates++
         if (visible && !attached) adds++
         if (!visible && attached) removes++
@@ -59,6 +59,31 @@ private fun exits(first: BlockSession) {
     check(focus.phase == Phase.Idle && focus.target == null)
     check(focus.reduce(Signal.ExitFailed).reduce(Signal.Cover) == focus)
     check(first.reduce(Signal.Allow).phase == Phase.Tracking)
+}
+
+private fun heldCover(first: BlockSession) {
+    val held = first.reduce(Signal.Hold)
+    check(held.phase == Phase.Held && held.held)
+    val token = checkNotNull(held.token(1, 1))
+    val surfaces = listOf(Surface.Essential, Surface.Unknown, Surface.App("A"),
+        Surface.App("B"), Surface.Overlay, Surface.Ime)
+    surfaces.forEachIndexed { index, surface ->
+        val next = held.reduce(Signal.Observe(surface, 200 + index.toLong()))
+        check(next == held && next.phase == Phase.Held && next.token(1, 1) == token)
+    }
+    check(held.reduce(Signal.Cover) == held)
+    check(held.reduce(Signal.Hold) == held)
+    val tracking = first.reduce(Signal.Allow)
+    check(tracking.phase == Phase.Tracking && tracking.reduce(Signal.Hold) == tracking)
+    val leaving = held.reduce(Signal.Exit)
+    check(leaving.phase == Phase.Leaving && leaving.held)
+    val restored = leaving.app("A", 301).reduce(Signal.ExitFailed)
+    check(restored.phase == Phase.Held && restored.held && restored.target == "A" && restored.token(1, 1) == token)
+    val dismissed = leaving.reduce(Signal.Dismiss)
+    check(dismissed.phase == Phase.Idle && dismissed.target == null && !dismissed.held)
+    check(leaving.app("A", 302).reduce(Signal.Observe(Surface.Essential)).phase == Phase.Idle)
+    val allowed = held.reduce(Signal.Allow)
+    check(allowed.phase == Phase.Idle && allowed.target == null && !allowed.held)
 }
 
 private fun invalidations(first: BlockSession) {
@@ -169,6 +194,7 @@ fun main() {
     eventOrder(first)
     windowChanges(first)
     exits(first)
+    heldCover(first)
     invalidations(first)
     surfaceChecks()
     coverContinuity()

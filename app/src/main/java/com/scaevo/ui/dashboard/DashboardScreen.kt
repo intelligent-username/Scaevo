@@ -3,10 +3,13 @@ package com.scaevo.ui.dashboard
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -15,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -174,7 +178,8 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
             }
             if (!grouped) items(matches, key = { it.packageName }) { app ->
                 RankedApp(app, report.total, limit = report.policy.limits[app.packageName]?.takeIf { live },
-                    color = chartColors[app.packageName] ?: seriesColor(app.packageName), period = period) { onNavigateToAppDetail(range, app.packageName) }
+                    color = chartColors[app.packageName] ?: seriesColor(app.packageName), period = period,
+                    compactMeter = true) { onNavigateToAppDetail(range, app.packageName) }
             } else items(report.groups.keys.filter { it in groups }, key = { "group:$it" }) { id ->
                 val members = report.groups.getValue(id)
                 val label = settings.names[id] ?: "Other"
@@ -185,7 +190,8 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                 var expanded by rememberSaveable(id) { mutableStateOf(false) }
                 UsageMeter(label, actual, members.sumOf { it.launchCount }, report.total, limit, color, period,
                     if (offset > 0) "Budget includes ${formatDuration(offset)} from former members" else null,
-                    expanded = expanded || query.isNotEmpty(), consumed = actual + offset, symbol = settings.icons[id]) {
+                    expanded = expanded || query.isNotEmpty(), consumed = actual + offset, symbol = settings.icons[id],
+                    compactMeter = true) {
                     if (query.isNotEmpty()) { search = ""; expanded = false } else expanded = !expanded
                 }
                 AnimatedVisibility(visible = expanded || query.isNotEmpty()) {
@@ -201,7 +207,7 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
                                     own == null || left < own * 60_000L - app.totalForegroundMs -> "${formatDuration(left)} left in $label"
                                     else -> null
                                 }
-                                RankedApp(app, report.total, detail, own, color, period) {
+                                RankedApp(app, report.total, detail, own, color, period, compactMeter = true) {
                                     onNavigateToAppDetail(range, app.packageName)
                                 }
                             }
@@ -217,15 +223,19 @@ fun DashboardScreen(viewModel: DashboardViewModel, onNavigateToAppDetail: (Repor
 @Composable
 private fun MostUsedHeader(searchLabel: String, search: String, onSearch: (String) -> Unit) {
     val title = "Most used"
-    val titleStyle = MaterialTheme.typography.titleLarge
+    val titleStyle = MaterialTheme.typography.headlineSmall
     val fieldStyle = MaterialTheme.typography.bodyLarge
+    val colors = MaterialTheme.colorScheme
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    // Match the placeholder plus the outlined field's two 16 dp content insets.
+    val titleSize = measurer.measure(title, titleStyle).size
+    // Placeholder, a little breathing room, and two extra letters on each side.
+    val letter = measurer.measure("M", fieldStyle).size.width
     val fieldWidth = with(density) {
-        (measurer.measure(searchLabel, fieldStyle).size.width + 2 * 16.dp.roundToPx()).toDp()
+        (measurer.measure(searchLabel, fieldStyle).size.width + 4 * letter + 2 * 12.dp.roundToPx()).toDp()
     }
-    val titleWidth = with(density) { measurer.measure(title, titleStyle).size.width.toDp() }
+    val fieldHeight = with(density) { titleSize.height.toDp() }
+    val titleWidth = with(density) { titleSize.width.toDp() }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val stack = titleWidth + 12.dp + fieldWidth > maxWidth
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -233,12 +243,22 @@ private fun MostUsedHeader(searchLabel: String, search: String, onSearch: (Strin
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically) {
                 if (!stack) Text(title, Modifier.weight(1f), style = titleStyle)
-                OutlinedTextField(search, onSearch,
-                    Modifier.width(fieldWidth).semantics { contentDescription = searchLabel },
-                    singleLine = true, textStyle = fieldStyle.copy(textAlign = TextAlign.End),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                    placeholder = { Text(searchLabel, Modifier.fillMaxWidth(), style = fieldStyle,
-                        textAlign = TextAlign.End, maxLines = 1) })
+                BasicTextField(
+                    value = search, onValueChange = onSearch, singleLine = true,
+                    modifier = Modifier.width(fieldWidth).height(fieldHeight)
+                        .semantics { contentDescription = searchLabel },
+                    textStyle = fieldStyle.copy(color = colors.onSurface, textAlign = TextAlign.Center),
+                    cursorBrush = SolidColor(colors.primary),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxSize().border(1.dp, colors.outline, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            if (search.isEmpty()) {
+                                Text(searchLabel, Modifier.fillMaxWidth(), style = fieldStyle,
+                                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 1)
+                            }
+                            inner()
+                        }
+                    })
             }
         }
     }

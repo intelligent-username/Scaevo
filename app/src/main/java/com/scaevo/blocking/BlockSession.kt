@@ -169,9 +169,11 @@ internal data class BlockSession(
     val target: String? = null,
     val phase: Phase = Phase.Idle,
     val lastEventTime: Long = Long.MIN_VALUE,
-    val connected: Boolean = true
+    val connected: Boolean = true,
+    /** The target was sent Home under the cover; launcher events must not reveal it. */
+    val held: Boolean = false
 ) {
-    enum class Phase { Idle, Tracking, Covered, Leaving }
+    enum class Phase { Idle, Tracking, Covered, Held, Leaving }
 
     sealed interface Signal {
         /** Null event time denotes a fresh window inspection, not a queued event. */
@@ -179,9 +181,11 @@ internal data class BlockSession(
         object Lock : Signal
         object Disconnect : Signal
         object Cover : Signal
+        object Hold : Signal
         object Allow : Signal
         object Exit : Signal
         object ExitFailed : Signal
+        object Dismiss : Signal
     }
 
     sealed interface Surface {
@@ -221,15 +225,23 @@ internal data class BlockSession(
             Signal.Lock -> switchTo(null)
             Signal.Disconnect -> switchTo(null).copy(connected = false)
             Signal.Cover -> transition(Phase.Tracking, Phase.Covered)
-            Signal.Allow -> transition(Phase.Covered, Phase.Tracking)
-            Signal.Exit -> transition(Phase.Covered, Phase.Leaving)
-            Signal.ExitFailed -> transition(Phase.Leaving, Phase.Covered)
+            Signal.Hold -> transition(Phase.Covered, Phase.Held).let { if (it !== this) it.copy(held = true) else it }
+            Signal.Allow -> when (phase) {
+                Phase.Covered -> copy(phase = Phase.Tracking)
+                Phase.Held -> switchTo(null)
+                else -> this
+            }
+            Signal.Exit -> if (phase == Phase.Covered || phase == Phase.Held) copy(phase = Phase.Leaving) else this
+            // A held cover returns to its pinned state if leaving fails; it never exposes the launcher.
+            Signal.ExitFailed -> if (phase == Phase.Leaving) copy(phase = if (held) Phase.Held else Phase.Covered) else this
+            Signal.Dismiss -> if (phase == Phase.Leaving) switchTo(null) else this
         }
     }
 
     private fun transition(from: Phase, to: Phase) = if (phase == from) copy(phase = to) else this
 
     private fun observe(signal: Signal.Observe): BlockSession {
+        if (phase == Phase.Held) return this
         val time = signal.eventTime ?: lastEventTime
         if (time < lastEventTime) return this
         val next = when (val surface = signal.surface) {
@@ -245,7 +257,8 @@ internal data class BlockSession(
         return copy(
             foregroundEpoch = foregroundEpoch + 1,
             target = packageName,
-            phase = if (packageName == null) Phase.Idle else Phase.Tracking
+            phase = if (packageName == null) Phase.Idle else Phase.Tracking,
+            held = false
         )
     }
 }

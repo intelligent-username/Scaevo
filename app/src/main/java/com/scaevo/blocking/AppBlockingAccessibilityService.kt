@@ -98,6 +98,10 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private var retryExit = false
     private var trace = 0L
     private var opaqueDrawn = false
+    private var homeAttempted = false
+    private var heldAt = 0L
+    private var launchers: Set<String> = emptySet()
+    private val blockedTargets = mutableSetOf<String>()
     private var pane: Pane? = null
 
     private data class Observation(
@@ -112,6 +116,14 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         if (event.eventTime < session.lastEventTime) return
         val stateChange = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         if (!stateChange && event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED) return
+        // The target is already Home under the cover, so the system Home gesture only
+        // re-announces the launcher. Treat that as leaving the cover.
+        if (stateChange && session.phase == Phase.Held && model?.leaving != true &&
+            SystemClock.uptimeMillis() - heldAt > 800L &&
+            event.packageName?.toString()?.let { it in launchers } == true) {
+            requestExit(BlockExit.Home)
+            return
+        }
         if (stateChange && event.packageName?.toString() == packageName && overlay.attached &&
             session.phase != Phase.Leaving) return
         // Window animation and inset changes arrive in bursts. Read the live list once
@@ -134,7 +146,14 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private fun accept(event: Observation? = null, refresh: Boolean = false, finalAttempt: Boolean = false) {
         if (connection == null) return
         if (!awake()) return suspendTracking()
-        val surface = inspect(event)
+        var surface = inspect(event)
+        // A previously blocked app reopened from recents or new task: cover it while
+        // the window list settles instead of showing its first frames.
+        val hinted = event?.pkg
+        if (surface == Surface.Unknown && event?.stateChange == true && session.phase != Phase.Held &&
+            hinted != null && hinted in blockedTargets) {
+            surface = Surface.App(hinted)
+        }
         // Do not destroy the window in response to its own focus transfer. The retry
         // job has a fixed deadline: a stream of unknown events cannot extend it.
         if (surface == Surface.Unknown && !finalAttempt) {
@@ -144,6 +163,13 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         val previous = session
         session = session.reduce(Signal.Observe(surface, event?.time))
         if (surface == Surface.Ime || surface == Surface.Overlay) return
+        // The cover is pinned over Home after holding the target in the background.
+        if (session.phase == Phase.Held) {
+            retryFrame?.cancel()
+            retryFrame = null
+            if (refresh) reconcile()
+            return
+        }
         val changed = previous.foregroundEpoch != session.foregroundEpoch
         if (changed) resetTarget()
         if (surface == Surface.Unknown) {
@@ -264,7 +290,12 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         rolesJob = connection?.launch {
             while (isActive) {
                 try {
-                    roles = withContext(Dispatchers.IO) { essentialPackages() }
+                    val loaded = withContext(Dispatchers.IO) { essentialPackages() }
+                    roles = loaded
+                    val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                    launchers = withContext(Dispatchers.IO) {
+                        packageManager.queryIntentActivities(home, 0).map { it.activityInfo.packageName }.toSet()
+                    }
                     updateStatus()
                     accept(refresh = true)
                     break
@@ -306,6 +337,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         label = ""
         retryExit = false
         opaqueDrawn = false
+        homeAttempted = false
+        heldAt = 0L
     }
 
     private fun invalidateUsage() {
@@ -358,13 +391,16 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         val live = if (bankReady) bank.projected() else null
         val result = policy.resolve(pkg, now, sample.totals, live, sample.unavailable, bankFailed)
         val colors = preferences.colors.value
+        val held = session.phase == Phase.Held
         mark("decision")
         if (result is BlockDecision.Allow) {
+            blockedTargets -= pkg
             session = session.reduce(Signal.Allow)
             countedTarget = null
             hide()
-            colorOverlay.show(colors.resolve(pkg, policy.categories[pkg], result.decision.remainingMs), pane)
+            if (!held) colorOverlay.show(colors.resolve(pkg, policy.categories[pkg], result.decision.remainingMs), pane)
         } else {
+            blockedTargets += pkg
             colorOverlay.hide()
             if (!cover(pkg, current, result)) return
         }
@@ -377,7 +413,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             current.ledger.pending.values, if (colors.enabled) warnings + colors.thresholds else warnings, refresh)
         armWake(elapsed + wait)
         if (refresh == 0L) requestUsage(pkg)
-        if (result is BlockDecision.Allow) warning(current, policy, result.decision)
+        if (result is BlockDecision.Allow && !held) warning(current, policy, result.decision)
         else lookupLabel(pkg)
     }
 
@@ -466,6 +502,8 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         model = null
         retryExit = false
         opaqueDrawn = false
+        homeAttempted = false
+        heldAt = 0L
         overlay.hide()
     }
 
@@ -494,12 +532,20 @@ class AppBlockingAccessibilityService : AccessibilityService() {
 
     private fun requestExit(exit: BlockExit) {
         val shown = model ?: return
-        if (session.phase != Phase.Covered || shown.leaving) return
+        if ((session.phase != Phase.Covered && session.phase != Phase.Held) || shown.leaving) return
         accept(refresh = true)
-        if (model?.episode != shown.episode || session.phase != Phase.Covered) return
+        if (model?.episode != shown.episode ||
+            (session.phase != Phase.Covered && session.phase != Phase.Held)) return
         session = session.reduce(Signal.Exit)
         retryExit = false
         if (!render(checkNotNull(model).copy(leaving = true, retry = false))) return
+        if (session.held && (exit == BlockExit.Home || exit == BlockExit.Recents)) {
+            // The target is already Home under the cover; reveal launcher or overview.
+            session = session.reduce(Signal.Dismiss)
+            hide()
+            if (exit == BlockExit.Recents) navigate(BlockExit.Recents)
+            return
+        }
         if (!navigate(exit)) return restoreExit()
         exitTimeout = connection?.launch {
             delay(SAFETY_MS)
@@ -510,6 +556,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private fun navigate(exit: BlockExit): Boolean = try {
         when (exit) {
             BlockExit.Home -> performGlobalAction(GLOBAL_ACTION_HOME)
+            BlockExit.Recents -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             BlockExit.Focus -> {
                 startActivity(Intent(this, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -546,6 +593,17 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             opaqueDrawn = true
             usageStatsHelper.startCover(drawn.target)
             mark("opaque")
+        }
+        // Full-screen covers background the target so playback and background work stop
+        // while the cover stays pinned over the launcher until an explicit exit.
+        if (drawn.explanation != null && drawn.pane == null && !homeAttempted &&
+            session.phase == Phase.Covered) {
+            homeAttempted = true
+            if (performGlobalAction(GLOBAL_ACTION_HOME)) {
+                session = session.reduce(Signal.Hold)
+                heldAt = SystemClock.uptimeMillis()
+                mark("held")
+            }
         }
         if (drawn.explanation == null) return
         mark("reason")
@@ -650,7 +708,10 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private fun applyRules(next: RuleSettings) {
         val changed = settings != next
         settings = next
-        if (changed) invalidateUsage()
+        if (changed) {
+            invalidateUsage()
+            blockedTargets.clear()
+        }
         updateStatus()
         accept(refresh = true)
         val due = next.ledger.pending.values.map { it.dueMs } + listOfNotNull(next.focus?.untilMs)
@@ -688,6 +749,14 @@ class AppBlockingAccessibilityService : AccessibilityService() {
             if (connection == null) return
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> suspendTracking()
+                Intent.ACTION_CLOSE_SYSTEM_DIALOGS -> {
+                    val reason = intent.getStringExtra("android.intent.extra.REASON")
+                    if (session.phase == Phase.Held && model?.leaving != true &&
+                        SystemClock.uptimeMillis() - heldAt > 800L &&
+                        (reason == "homekey" || reason == "recentapps")) {
+                        requestExit(BlockExit.Home)
+                    }
+                }
                 Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
                     invalidateUsage()
                     accept(refresh = true)
@@ -706,6 +775,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
     private fun registerObservers() {
         ContextCompat.registerReceiver(this, receiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_CLOSE_SYSTEM_DIALOGS)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_CHANGED)
@@ -762,6 +832,7 @@ class AppBlockingAccessibilityService : AccessibilityService() {
         bankReady = false
         bankFailed = false
         rejected = false
+        blockedTargets.clear()
         recovery.select(null)
         updateStatus()
         unregisterReceiver(receiver)

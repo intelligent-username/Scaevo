@@ -546,22 +546,13 @@ fun UsageGraph(
         TextButton(onClick = toggle) { Text(toggleLabel) }
     }
     HourlyBarChart(totals, window.last, series, window.first, labels, weekly,
-        if (weekly) weekMissing else emptySet()) {
-        if (showToggle && inlineHourToggle) {
-            TextButton(
-                onClick = toggle,
-                modifier = Modifier.weight(0.85f),
-                contentPadding = PaddingValues(vertical = 8.dp)
-            ) { Text(toggleLabel, Modifier.fillMaxWidth(), textAlign = TextAlign.Start) }
-            Spacer(Modifier.width(12.dp))
-        }
-    }
+        if (weekly) weekMissing else emptySet(), toggleLabel.takeIf { showToggle && inlineHourToggle }, toggle)
 }
 
 @Composable
 private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>, first: Int,
                            labels: List<String>, weekly: Boolean, missing: Set<Int>,
-                           headerStart: @Composable RowScope.() -> Unit) {
+                           toggleLabel: String?, onToggle: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val appearance = LocalAppearance.current
     val count = last - first + 1
@@ -582,18 +573,29 @@ private fun HourlyBarChart(hours: LongArray, last: Int, series: List<HourSeries>
         "${it.label} ${formatDuration(it.values[hour])}"
     }
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            headerStart()
-            Column(Modifier.weight(1f)) {
-                Text(if (hour == peak && hour !in missing && hours[peak] > 0) "Peak $unit" else "Selected $unit",
-                    style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
-                Text(label, style = MaterialTheme.typography.bodySmall)
-            }
-            IconButton(onClick = { hour = (hour - 1).coerceAtLeast(first) }, enabled = hour > first) {
-                Icon(Icons.Default.ChevronLeft, "Previous $unit")
-            }
-            IconButton(onClick = { hour = (hour + 1).coerceAtMost(last) }, enabled = hour < last) {
-                Icon(Icons.Default.ChevronRight, "Next $unit")
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Equal side columns center the switch while reserving two 48 dp arrow targets.
+            val toggleWidth = (maxWidth - 192.dp).coerceAtLeast(48.dp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (hour == peak && hour !in missing && hours[peak] > 0) "Peak $unit" else "Selected $unit",
+                        style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    Text(label, style = MaterialTheme.typography.bodySmall)
+                }
+                if (toggleLabel != null) {
+                    TextButton(onClick = onToggle, modifier = Modifier.widthIn(max = toggleWidth),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                        Text(toggleLabel, textAlign = TextAlign.Center)
+                    }
+                }
+                Row(if (toggleLabel != null) Modifier.weight(1f) else Modifier, horizontalArrangement = Arrangement.End) {
+                    IconButton(onClick = { hour = (hour - 1).coerceAtLeast(first) }, enabled = hour > first) {
+                        Icon(Icons.Default.ChevronLeft, "Previous $unit")
+                    }
+                    IconButton(onClick = { hour = (hour + 1).coerceAtMost(last) }, enabled = hour < last) {
+                        Icon(Icons.Default.ChevronRight, "Next $unit")
+                    }
+                }
             }
         }
         val strip = Modifier.fillMaxWidth()
@@ -725,50 +727,54 @@ private fun TimeTicks(first: Int, last: Int, labels: List<String>) {
 @Composable
 fun RankedApp(app: DailyUsageStat, total: Long, extra: String? = null,
     limit: Int? = null, color: Color = MaterialTheme.colorScheme.primary, period: String = "period",
-    open: () -> Unit) {
+    compactMeter: Boolean = false, open: () -> Unit) {
     UsageMeter(app.appLabel, app.totalForegroundMs, app.launchCount, total, limit, color, period,
-        extra, app.packageName, open = open)
+        extra, app.packageName, compactMeter = compactMeter, open = open)
 }
 
 @Composable
 fun UsageMeter(name: String, used: Long, opens: Int, total: Long, limit: Int?, color: Color, period: String,
     extra: String?, pkg: String? = null, expanded: Boolean = false, consumed: Long = used,
-    symbol: String? = null, open: () -> Unit) {
+    symbol: String? = null, compactMeter: Boolean = false, open: () -> Unit) {
     val cap = limit?.takeIf { it > 0 }?.times(60_000L)
     val appearance = LocalAppearance.current
     val ratio = consumed.toFloat() / (cap ?: total).coerceAtLeast(1)
     val share = ratio.coerceIn(0f, 1f)
     val progress by animateFloatAsState(share, tween(if (appearance.reducedMotion) 0 else 260), label = "Time share")
     val colors = MaterialTheme.colorScheme
+    val titleStyle = if (compactMeter) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium
+    val detailStyle = if (compactMeter) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
     val action = if (pkg != null) "Show usage" else if (expanded) "Hide apps" else "Show apps"
     Column(Modifier.fillMaxWidth().then(if (pkg != null && !appearance.showAppNames) {
         Modifier.semantics { contentDescription = name }
     } else Modifier).clickable(onClickLabel = action, onClick = open)
-        .padding(vertical = if (appearance.density == DensityMode.Compact) 10.dp else 18.dp)) {
+        .padding(horizontal = if (compactMeter) 12.dp else 0.dp,
+            vertical = if (appearance.density == DensityMode.Compact) 10.dp else 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (pkg != null) InstalledIcon(pkg)
-            else CategoryIcon(symbol, Modifier.size(36.dp), color)
+            if (pkg != null) InstalledIcon(pkg, if (compactMeter) 44.dp else 48.dp)
+            else CategoryIcon(symbol, Modifier.size(if (compactMeter) 32.dp else 36.dp), color)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-            Row(Modifier.fillMaxWidth()) {
-            if (pkg == null || appearance.showAppNames) {
-                Text(name, Modifier.weight(1f).alignByBaseline().padding(end = 8.dp), style = MaterialTheme.typography.titleMedium)
-            } else Spacer(Modifier.weight(1f))
-            if (pkg == null) Text(if (expanded) "Hide" else "Apps", Modifier.alignByBaseline().padding(end = 12.dp),
-                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-            Text(formatDuration(used), Modifier.alignByBaseline(), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
-        }
-        val percent = if (ratio in 0f..0.00499f && ratio > 0) "<1%" else "${(ratio * 100).roundToInt()}%"
-        val basis = if (limit == 0) "Always blocked" else "$percent of ${cap?.let(::formatDuration) ?: period}"
-        Text("$basis · $opens opens", Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.End,
-            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth()) {
+                    if (pkg == null || appearance.showAppNames) {
+                        Text(name, Modifier.weight(1f).alignByBaseline().padding(end = 8.dp), style = titleStyle)
+                    } else Spacer(Modifier.weight(1f))
+                    if (pkg == null) Text(if (expanded) "Hide" else "Apps", Modifier.alignByBaseline().padding(end = 12.dp),
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    Text(formatDuration(used), Modifier.alignByBaseline(), style = titleStyle.copy(fontFeatureSettings = "tnum"))
+                }
+                val percent = if (ratio in 0f..0.00499f && ratio > 0) "<1%" else "${(ratio * 100).roundToInt()}%"
+                val basis = if (limit == 0) "Always blocked" else "$percent of ${cap?.let(::formatDuration) ?: period}"
+                Text("$basis · $opens opens", Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.End,
+                    style = detailStyle, color = colors.onSurfaceVariant)
             }
         }
         if (limit != 0) LinearProgressIndicator(progress = { progress }, color = color,
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(6.dp).clearAndSetSemantics {},
+            modifier = Modifier.fillMaxWidth().padding(top = 10.dp, start = if (compactMeter) 8.dp else 0.dp,
+                end = if (compactMeter) 8.dp else 0.dp).height(if (compactMeter) 3.dp else 6.dp).clearAndSetSemantics {},
             trackColor = colors.surfaceVariant)
         if (extra != null && limit != 0) Text(extra, Modifier.padding(top = 8.dp),
-            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            color = colors.onSurfaceVariant, style = detailStyle)
     }
 }
 
