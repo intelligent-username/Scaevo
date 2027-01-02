@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.toArgb
 import com.scaevo.R
+import com.scaevo.MainActivity
 import com.scaevo.data.repository.UsageDay
 import com.scaevo.data.settings.Appearance
 import com.scaevo.ui.theme.oceanScheme
@@ -114,10 +115,9 @@ class OpeningWidgetReceiver : AppWidgetProvider() {
             serviceIntent.data = Uri.parse(serviceIntent.toUri(Intent.URI_INTENT_SCHEME))
             val template = PendingIntent.getActivity(
                 context, id + 1_000_000,
-                Intent(context, WidgetConfigActivity::class.java)
+                Intent(context, MainActivity::class.java)
                     .setData(Uri.parse("scaevo://widget/opening/$id"))
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                    .putExtra(EXTRA_FROM_WIDGET, true),
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             views.setRemoteAdapter(R.id.opening_list, serviceIntent)
             views.setPendingIntentTemplate(R.id.opening_list, template)

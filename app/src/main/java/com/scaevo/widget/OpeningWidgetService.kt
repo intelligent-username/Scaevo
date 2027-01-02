@@ -50,7 +50,10 @@ private class OpeningWidgetFactory(
         views.setTextColor(R.id.opening_row_count, current.ink)
         views.setTextViewText(R.id.opening_row_duration, formatDuration(item.durationMs))
         views.setTextColor(R.id.opening_row_duration, current.muted)
-        views.setOnClickFillInIntent(R.id.opening_row_root, Intent())
+        views.setOnClickFillInIntent(
+            R.id.opening_row_root,
+            Intent().putExtra("shortcut", "widget-app:${item.packageName}")
+        )
         return views
     }
 

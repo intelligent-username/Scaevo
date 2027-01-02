@@ -16,7 +16,7 @@
                 android:text="@string/usual_widget_name" android:textSize="14sp" />
             <TextView android:id="@+id/usual_widget_refresh" android:layout_width="36dp"
                 android:layout_height="36dp" android:gravity="center" android:text="↻"
-                android:textSize="20sp" android:contentDescription="@string/widget_c_refresh" />
+                style="@style/WidgetRefresh" android:contentDescription="@string/widget_c_refresh" />
         </LinearLayout>
         <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
             android:layout_weight="1">

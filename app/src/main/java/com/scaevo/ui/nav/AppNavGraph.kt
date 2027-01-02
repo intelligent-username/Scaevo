@@ -205,6 +205,12 @@ fun AppNavGraph(shortcut: String?, consumed: () -> Unit) {
                 shortcut in routes -> showTab(routes.indexOf(shortcut))
                 shortcut == "presets" -> showTab(3)
                 shortcut == "settings" -> openNested(shortcut)
+                shortcut.startsWith("widget-app:") -> {
+                    val pkg = shortcut.removePrefix("widget-app:")
+                    if (pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*"))) {
+                        report(ReportRange.calendar(Period.Day, LocalDate.now()), pkg)
+                    }
+                }
             }
             consumed()
         }

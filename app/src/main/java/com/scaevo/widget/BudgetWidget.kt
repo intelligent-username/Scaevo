@@ -57,6 +57,7 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                 views.setTextColor(it, scheme.onBackground.toArgb())
             }
             views.setTextColor(R.id.budget_widget_extra, scheme.onSurfaceVariant.toArgb())
+            views.setTextColor(R.id.budget_widget_stamp, scheme.onSurfaceVariant.toArgb())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 views.setColorStateList(R.id.budget_widget_progress, "setProgressTintList",
                     ColorStateList.valueOf(scheme.primary.toArgb()))
@@ -110,6 +111,7 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
                     if (error == R.string.budget_widget_always && target != null && policy != null)
                         restriction(context, policy, target).orEmpty()
                     else "")
+                views.setTextViewText(R.id.budget_widget_stamp, "")
                 return
             }
             val validDay = checkNotNull(day)
@@ -121,7 +123,8 @@ class BudgetWidgetReceiver : AppWidgetProvider() {
             val restriction = restriction(context, validPolicy, validTarget)
             val stamp = DateFormat.getTimeFormat(context).format(Date(validDay.asOfMs))
             val asOf = context.getString(R.string.budget_widget_as_of, stamp)
-            views.setTextViewText(R.id.budget_widget_extra, listOfNotNull(restriction, asOf).joinToString(" · "))
+            views.setTextViewText(R.id.budget_widget_extra, restriction.orEmpty())
+            views.setTextViewText(R.id.budget_widget_stamp, if (restriction.isNullOrEmpty()) asOf else " · $asOf")
         }
 
         private fun renderValue(context: Context, views: RemoteViews, value: BudgetWidgetValue) {
